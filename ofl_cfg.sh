@@ -1,0 +1,155 @@
+# Centro Logístico de Simulação Meteorológica
+# Copyright (c) 1995-2026, Instituto de Controle do Espaço Aéreo
+#
+# ofl_cfg.sh
+# TODA a configuração do nowcast em um só lugar. Lido ("source") pelo
+# ofl_common.sh -- nunca executado diretamente. Não liga "set -euo
+# pipefail": quem faz o source já escolheu as próprias opções de shell.
+#
+# variáveis marcadas [env] podem ser trocadas por variável de ambiente
+# (export antes de rodar, ou no ofl_env.sh lido pelo ofl_cron.sh). As
+# demais são fixas.
+#
+# ATENÇÃO: os nomes OFL_PATH, OFL_CATALOG_DB, OFL_CAPPI_DIR,
+# OFL_AGE_MAX_SECS, OFL_TIMEOUT_SECS e OFL_VERIFY são usados pelo ambiente
+# de teste (21.mvol/04.dvl/tst_env/tst_setup.sh). Não renomear.
+#
+# 2026.out  mlabru  OFL_GIF_MOSAICO/OFL_GIFS_POR_PAR (GIF montado por par)
+#
+# 2026.out  mlabru  - normalização com 21.mvol/27.nowcast: cabeçalho comum,
+#                     sem shebang (só "sourceado")
+#
+#                   - reorganizado por seções; GI_AGE_MAX_SECS virou
+#                     OFL_AGE_MAX_SECS (um só nome para a mesma
+#                     configuração); GI_NUM_WORKERS -> OFL_MAX_PARES_EM_PARALELO;
+#                     OFL_ERR_GIF -> OFL_GIF_SEM_PREVISAO; HOST -> OFL_HOST
+#
+#                   - removidos os restos do daemon (ofl_daemon.sh):
+#                     OFL_PROC_QUEUE, GS_SHUTDOWN_FILE, GI_WATCH_INTERVAL_SECS
+#
+#                   - trava via met_check_test_env (met_common.sh, symlink
+#                     para 04.dvl/bash), comum aos projetos met
+#
+#                   - OFL_PATH/idade máxima sobreponíveis por env var,
+#                     OFL_LIB_DIR (código) separado de OFL_PATH (dados),
+#                     OFL_TIMEOUT_SECS, OFL_VERIFY e trava do ambiente de
+#                     teste (MET_ENV=test, 21.mvol/tst_env). OFL_MAPA_CACHE
+#                     (cache das feições do mapa) dentro da árvore de dados.
+#
+# 2026.ago  mlabru  initial version (Bash/Linux)
+
+# depends on: bash, met_common.sh
+# shellcheck shell=bash
+
+# < código >---------------------------------------------------------------------------
+
+# diretório do código (este repositório): os apps/*.py rodam sempre daqui
+OFL_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# nome desta máquina (só para o log)
+OFL_HOST=$(hostname)
+
+# < árvore de dados >------------------------------------------------------------------
+#
+#   ${OFL_PATH}/
+#     logs/               ofl_app.log, ofl_error.log
+#     data/assets/        no_cast.gif (GIF de "sem previsão")
+#     data/output/        <R>_<A>_now_<backend>.gif, _prv_, <R>_<A>_verify.jsonl
+#     data/state/         locks e marcadores last_target_<R>_<A>
+#     data/temp/          saída do oflMain.py, apagada depois do GIF
+#     data/cache/mapa/    cache das feições do mapa (ofl_mapa.py)
+
+# [env] raiz dos dados
+OFL_PATH="${OFL_PATH:-/home/${USER:-$(id -un)}/Public/oflw}"
+
+# logs
+OFL_LOGS="${OFL_PATH}/logs"
+
+OFL_LOG_APP="${OFL_LOGS}/ofl_main.log"
+OFL_LOG_ERR="${OFL_LOGS}/ofl_main.err"
+
+# limite de tamanho de cada log (10 MB) antes de rotacionar. O nome
+# GI_LOG_MAX_SIZE é lido pelo check_log_size do met_common.sh: não renomear.
+GI_LOG_MAX_SIZE=$((10 * 1024 * 1024))
+
+# subdiretórios de data/
+OFL_BASE="${OFL_PATH}/data"
+OFL_ASSETS="${OFL_BASE}/assets"
+OFL_OUT="${OFL_BASE}/output"
+OFL_STATE="${OFL_BASE}/state"
+OFL_TEMP="${OFL_BASE}/temp"
+
+# [env] cache das feições do mapa. Exportado porque quem o lê são os
+# processos Python (apps/work/ofl_mapa.py).
+export OFL_MAPA_CACHE="${OFL_MAPA_CACHE:-${OFL_BASE}/cache/mapa}"
+
+# < entrada: catálogo e CAPPIs do 27.nowcast >-----------------------------------------
+
+# [env] catálogo SQLite (só lido, nunca gravado)
+OFL_CATALOG_DB="${OFL_CATALOG_DB:-${OFL_BASE}/dbase/catalog.db}"
+
+# [env] raiz dos CAPPIs (.npy)
+OFL_CAPPI_DIR="${OFL_CAPPI_DIR:-${OFL_BASE}/cappi}"
+
+# [env] espera máxima (ms) por um lock do catálogo nas consultas sqlite3:
+# o 27.nowcast grava no catálogo enquanto lemos, e sem isso o sqlite3 falha na
+# hora com "database is locked"
+OFL_DB_TIMEOUT_MS="${OFL_DB_TIMEOUT_MS:-10000}"
+
+# < execução >-------------------------------------------------------------------------
+
+# [env] virtualenv com as bibliotecas dos backends (opencv, pysteps,
+# cartopy, ...) -- o mesmo do 27.nowcast. Sem ele, usa o python3 do sistema.
+OFL_VENV="${OFL_VENV:-${HOME:-/home/$(id -un)}/.venv}"
+
+# [env] idade máxima (s) do "target" de uma sequência: mais velha que isso
+# é ignorada (2 horas). 0 = sem limite (replay de dados antigos em teste).
+OFL_AGE_MAX_SECS="${OFL_AGE_MAX_SECS:-$((2 * 60 * 60))}"
+
+# [env] tempo máximo (s) de cada chamada a oflMain.py e a oflMakGIF.py
+OFL_TIMEOUT_SECS="${OFL_TIMEOUT_SECS:-60}"
+
+# [env] true = compara o nowcast com o target observado (oflMain.py
+# --verify) e acumula o resultado em data/output/<R>_<A>_verify.jsonl
+OFL_VERIFY="${OFL_VERIFY:-false}"
+
+# quantos pares radar/alcance o ofl_run.sh processa ao mesmo tempo
+OFL_MAX_PARES_EM_PARALELO=3
+
+# lock de instância: impede duas execuções do ofl_run.sh ao mesmo tempo
+# (o cron disparou de novo antes da anterior terminar)
+OFL_INSTANCE_LOCK="${OFL_STATE}/.ofl.lock"
+
+# < backends e GIFs >------------------------------------------------------------------
+
+# backends de nowcast -- os mesmos nomes de apps/oflMain.py
+# (MDCT_MODULOS_BACKEND) e dos subdiretórios que ele grava. A lista é fixa
+# porque, se o oflMain.py falhar antes de criar qualquer subdiretório, ainda
+# é preciso saber quais GIFs marcar como "sem previsão". Ao adicionar um
+# backend no oflMain.py, adicioná-lo aqui também.
+OFL_BACKENDS=(opencv pysteps rainymotion)
+
+# GIF montado (backends lado a lado, horário de referência/passo carimbado):
+# <R>_<A>_now_mosaico.gif. O nome casa com oflMakGIF.CS_NOME_MOSAICO.
+OFL_GIF_MOSAICO="mosaico"
+
+# todos os GIFs de um par (um por backend + o montado): rotação now -> prv e
+# aviso de "sem previsão" valem para todos
+OFL_GIFS_POR_PAR=("${OFL_BACKENDS[@]}" "${OFL_GIF_MOSAICO}")
+
+# GIF mostrado no lugar de um backend que não gerou previsão (em OFL_ASSETS)
+OFL_GIF_SEM_PREVISAO="no_cast.gif"
+
+# < trava do ambiente de teste >-------------------------------------------------------
+
+# met_check_test_env, met_log e check_log_size (met_common.sh: symlink para
+# 04.dvl/bash, compartilhado com 21.mrad, 21.mvol e 27.nowcast)
+source "${OFL_LIB_DIR}/met_common.sh"
+
+# com MET_ENV=test, nenhum destes caminhos pode apontar para fora de
+# MET_TST_ROOT -- um env.sh incompleto gravaria nos dados de produção. Roda
+# já no source, antes de qualquer mkdir/log/lock de quem importou.
+met_check_test_env "${OFL_PATH}" "${OFL_CATALOG_DB}" "${OFL_CAPPI_DIR}" \
+                   "${OFL_MAPA_CACHE}" || exit 1
+
+# < the end >--------------------------------------------------------------------------

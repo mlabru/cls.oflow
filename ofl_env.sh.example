@@ -1,0 +1,27 @@
+#
+# ofl_env.sh.example
+#
+# modelo do ambiente local lido pelo ofl_cron.sh. Copie para ofl_env.sh (no
+# mesmo diretório; não versionado) e ajuste os caminhos desta máquina -- o
+# cron não lê .bashrc/.profile. Só atribuições; o ofl_cron.sh exporta tudo.
+#
+# 2026.out  mlabru  initial version
+#
+
+# catálogo SQLite e CAPPIs do pipeline do 27.nowcast
+#OFL_CATALOG_DB=/home/clsim/Public/nowcast/data/dbase/catalog.db
+#OFL_CAPPI_DIR=/home/clsim/Public/nowcast/data/cappi
+
+# raiz dos dados do oflow (logs, output, state, temp)
+#OFL_PATH=/home/clsim/Public/oflw
+
+# virtualenv dos backends (padrão ~/.venv, o mesmo do 27.nowcast)
+#OFL_VENV=/home/clsim/.venv
+
+# opcionais
+#OFL_AGE_MAX_SECS=7200
+#OFL_TIMEOUT_SECS=60
+#OFL_DB_TIMEOUT_MS=10000
+#OFL_VERIFY=false
+
+# < the end >--------------------------------------------------------------------------

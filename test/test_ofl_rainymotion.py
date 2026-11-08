@@ -1,0 +1,60 @@
+# -*- coding: utf-8 -*-
+"""
+Centro Logístico de Simulação Meteorológica
+Copyright (c) 1995-2026, Instituto de Controle do Espaço Aéreo
+
+test_ofl_rainymotion
+testes unitários de ofl_rainymotion.gera_nowcast --
+espelha test_ofl_opencv.py para permitir comparação entre backends. O
+rainymotion é uma cópia local em apps/rainymotion (não instalável via
+pip/conda); o importorskip só pula se faltar alguma dependência dele.
+
+2026.ago  mlabru  initial version (Linux/Python)
+"""
+# < imports >----------------------------------------------------------------------------
+
+# pytest
+import pytest
+
+pytest.importorskip("rainymotion")
+
+# python library
+import pathlib
+
+# numPy
+import numpy as np
+
+# model
+import work.ofl_backend_comum as obc
+import work.ofl_rainymotion as nc
+
+# < gera_nowcast >-----------------------------------------------------------------------
+
+@pytest.fixture
+def ft_radar():
+    # (latitude, longitude, altitude, raio do mapa em km)
+    return obc.GeometriaRadar(-30.0, -52.0, 200.0, 240.0)
+
+# -------------------------------------------------------------------------------------
+def test_gera_nowcast_todos_valores_nao_finitos_levanta_valueerror(ft_radar):
+    lnp_refl = np.full((2, 20, 20), np.nan)
+
+    with pytest.raises(ValueError, match="não finitos"):
+        nc.gera_nowcast(lnp_refl, ft_radar, fi_num_passos=2, fs_prefixo_saida="x")
+
+# -------------------------------------------------------------------------------------
+def test_gera_nowcast_um_unico_frame_duplica_e_gera_previsao(ft_radar, tmp_path):
+    lnp_refl = np.random.default_rng(7).uniform(20, 45, size=(20, 20))
+    ls_prefix = str(tmp_path / "nowcast")
+
+    lz_f, lr_f, ldct_meta = nc.gera_nowcast(lnp_refl, ft_radar, fi_num_passos=3,
+                                                 fs_prefixo_saida=ls_prefix)
+
+    assert (3, 20, 20) == lz_f.shape
+    assert (3, 20, 20) == lr_f.shape
+    assert isinstance(ldct_meta, dict)
+
+    for li in range(1, 4):
+        assert pathlib.Path(f"{ls_prefix}_{li:02d}.png").exists()
+
+# < the end >----------------------------------------------------------------------------
