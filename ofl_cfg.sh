@@ -63,7 +63,8 @@ OFL_HOST=$(hostname)
 #     data/assets/        no_cast.gif (GIF de "sem previsão")
 #     data/output/        <R>_<A>_now_<backend>.gif, _prv_, <R>_<A>_verify.jsonl
 #     data/state/         locks, marcadores last_input_<R>_<A> e (OFL_VERIFY)
-#                         prev_<R>_<A>/ (previsão anterior, para verificar)
+#                         hist_<R>_<A>/ (previsões guardadas para a
+#                         verificação tardia, ver apps/work/ofl_historico.py)
 #     data/temp/          saída do oflMain.py, apagada depois do GIF
 #     data/cache/mapa/    cache das feições do mapa (ofl_mapa.py)
 
@@ -123,8 +124,8 @@ OFL_TIMEOUT_SECS="${OFL_TIMEOUT_SECS:-60}"
 OFL_LIMIAR_CHUVA_DBZ="${OFL_LIMIAR_CHUVA_DBZ:-36}"
 
 # [env] true = verifica o nowcast (oflMain.py --verify: no modo operacional,
-# a previsão da passada anterior contra o volume mais novo) e acumula o
-# resultado em data/output/<R>_<A>_verify.jsonl
+# as previsões das passadas anteriores, leads +1..+6, contra o volume mais
+# novo) e acumula o resultado em data/output/<R>_<A>_verify.jsonl
 OFL_VERIFY="${OFL_VERIFY:-false}"
 
 # quantos pares radar/alcance o ofl_run.sh processa ao mesmo tempo

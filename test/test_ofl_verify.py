@@ -7,6 +7,8 @@ test_ofl_verify
 testes unitários de ofl_verify (POD/FAR/CSI, MAE/bias, exclusão dos pixels
 fora da cobertura e escolha do passo previsto que corresponde ao target)
 
+2026.nov  mlabru  FSS (calcula_fss, fss por limiar/escala).
+
 2026.out  mlabru  nomes novos das funções testadas (refatoração de legibilidade)
 
 2026.out  mlabru  initial version (Linux/Python)
@@ -113,5 +115,40 @@ def test_verifica_previsoes_por_backend_mais_persistencia(tmp_path):
 
     ov.grava_json(ldct, tmp_path / "v.json")
     assert 2 == json.loads((tmp_path / "v.json").read_text())["lead"]
+
+# < FSS >--------------------------------------------------------------------------------
+
+def test_fss_perfeito_deslocado_e_indefinido():
+    lnp_cob = np.ones((30, 30), dtype=bool)
+    lnp_obs = np.zeros((30, 30), dtype=bool)
+    lnp_obs[10:14, 10:14] = True
+
+    # previsão idêntica: 1 em qualquer escala
+    assert 1.0 == ov.calcula_fss(lnp_obs, lnp_obs, lnp_cob, 1)
+
+    # deslocada 2 pixels: ruim pixel a pixel, melhor numa escala maior
+    lnp_prev = np.roll(lnp_obs, 2, axis=1)
+    lf_fss_1 = ov.calcula_fss(lnp_prev, lnp_obs, lnp_cob, 1)
+    lf_fss_11 = ov.calcula_fss(lnp_prev, lnp_obs, lnp_cob, 11)
+    assert lf_fss_1 < lf_fss_11 < 1.0
+
+    # sem evento em nenhum dos dois: indefinido
+    lnp_vazio = np.zeros((30, 30), dtype=bool)
+    assert ov.calcula_fss(lnp_vazio, lnp_vazio, lnp_cob, 5) is None
+
+# -------------------------------------------------------------------------------------
+def test_fss_ignora_eventos_fora_da_cobertura():
+    lnp_obs_dbz = np.full((20, 20), -32.0)
+    lnp_obs_dbz[:, :10] = np.nan            # metade fora da cobertura
+    lnp_obs_dbz[5:8, 12:15] = 45.0
+
+    lnp_prev_dbz = np.full((20, 20), -32.0)
+    lnp_prev_dbz[5:8, 12:15] = 45.0
+    lnp_prev_dbz[5:8, 2:5] = 45.0           # eco previsto fora da cobertura
+
+    ldct = ov.calcula_metricas(lnp_prev_dbz, lnp_obs_dbz)
+
+    assert 1.0 == ldct["limiares"]["36"]["fss"]["1"]
+    assert ["1", "5", "11", "21"] == list(ldct["limiares"]["36"]["fss"])
 
 # < the end >----------------------------------------------------------------------------

@@ -16,6 +16,12 @@ métricas (só nos pixels cobertos pelo radar no target, i.e. não-NaN):
       POD = acertos / (acertos + perdas)              (quanto do observado foi previsto)
       FAR = falsos / (acertos + falsos)               (quanto do previsto era falso)
       CSI = acertos / (acertos + perdas + falsos)     (nota geral, 1 = perfeito)
+  - FSS (Fractions Skill Score), por limiar e escala: compara a FRAÇÃO de
+    pixels com evento numa janela de N x N km, em vez de pixel a pixel. O
+    CSI pune duas vezes um eco previsto um pouco fora do lugar (uma perda
+    + um falso alarme); o FSS mostra a partir de que escala a previsão
+    acerta. 1 = perfeito; 0 = nenhuma sobreposição.
+      FSS = 1 - média((Fp - Fo)^2) / (média(Fp^2) + média(Fo^2))
   - contínuas, nos pixels com eco (obs ou previsão >= CF_ECHO_DBZ): MAE e
     bias em dBZ, com os dois campos limitados por baixo a CF_ECHO_DBZ. Sem
     esse limite, um eco perdido custaria >= 42 dBZ (contra o "sem eco" de
@@ -27,6 +33,10 @@ como referência: um nowcast que não supera a persistência não agrega nada.
 ATENÇÃO: as chaves do JSON gravado ("lead", "backends", "persistencia",
 "limiares", "csi", ...) são lidas por 21.mvol/04.dvl/tst_env/tst_report.sh.
 Não renomear.
+
+2026.nov  mlabru  FSS por limiar e escala (CT_ESCALAS_FSS_KM), em
+                  limiares.<limiar>.fss.<escala_km> -- chaves novas; as
+                  existentes não mudam.
 
 2026.out  mlabru  nomes descritivos; calcula_metricas() dividida em
                   categóricas e contínuas; formata_resumo() sem compreensões
@@ -45,6 +55,9 @@ import typing
 # numPy
 import numpy as np
 
+# scipy (média móvel das frações do FSS)
+import scipy.ndimage
+
 # catálogo (valor "sem eco" dos CAPPIs)
 import work.ofl_catalog as oc
 
@@ -53,6 +66,10 @@ import work.ofl_catalog as oc
 # limiares (dBZ) das métricas categóricas: 20 (chuva fraca), 30 (moderada),
 # 36 (convecção)
 CT_LIMIARES_DBZ = (20.0, 30.0, 36.0)
+
+# escalas (lado da janela, km) do FSS. Ímpares para a janela ficar centrada
+# no pixel; 1 km = pixel a pixel (a grade dos CAPPIs é 1 km/pixel)
+CT_ESCALAS_FSS_KM = (1, 5, 11, 21)
 
 # a partir deste valor (dBZ) um pixel conta como "eco" para MAE/bias
 CF_ECHO_DBZ = 10.0
@@ -148,6 +165,73 @@ def calcula_metricas_categoricas(fnp_previsto_dbz: np.ndarray, fnp_observado_dbz
     }
 
 # -------------------------------------------------------------------------------------
+def calcula_fss(fnp_evento_previsto: np.ndarray, fnp_evento_observado: np.ndarray,
+                fnp_pixel_coberto: np.ndarray, fi_janela_pixels: int) -> typing.Optional[float]:
+    """
+    Fractions Skill Score numa escala.
+
+    as frações são médias móveis (janela fi_janela_pixels x
+    fi_janela_pixels) dos campos binários de evento; fora da cobertura o
+    evento vale 0 nos dois campos, e a comparação só usa os pixels cobertos.
+
+    :param fnp_evento_previsto: evento previsto (2D, bool)
+    :param fnp_evento_observado: evento observado (2D, bool)
+    :param fnp_pixel_coberto: pixels cobertos pelo radar (2D, bool)
+    :param fi_janela_pixels: lado da janela em pixels (ímpar)
+
+    :returns: FSS, ou None se não há evento em nenhum dos dois campos
+    """
+    lnp_previsto = (fnp_evento_previsto & fnp_pixel_coberto).astype(np.float64)
+    lnp_observado = (fnp_evento_observado & fnp_pixel_coberto).astype(np.float64)
+
+    lnp_fracao_prevista = scipy.ndimage.uniform_filter(lnp_previsto, size=fi_janela_pixels,
+                                                       mode="constant", cval=0.0)
+    lnp_fracao_observada = scipy.ndimage.uniform_filter(lnp_observado, size=fi_janela_pixels,
+                                                        mode="constant", cval=0.0)
+
+    lnp_fp = lnp_fracao_prevista[fnp_pixel_coberto]
+    lnp_fo = lnp_fracao_observada[fnp_pixel_coberto]
+
+    lf_referencia = float(np.mean(lnp_fp ** 2) + np.mean(lnp_fo ** 2))
+
+    if 0.0 == lf_referencia:
+        return None
+
+    lf_erro = float(np.mean((lnp_fp - lnp_fo) ** 2))
+
+    return 1.0 - lf_erro / lf_referencia
+
+# -------------------------------------------------------------------------------------
+def calcula_fss_por_escala(fnp_previsto_dbz: np.ndarray, fnp_observado_dbz: np.ndarray,
+                           fnp_pixel_coberto: np.ndarray, ff_limiar_dbz: float,
+                           ft_escalas_km: tuple=CT_ESCALAS_FSS_KM) -> dict:
+    """
+    FSS de um limiar em cada escala.
+
+    :param fnp_previsto_dbz: campo previsto (2D, com piso, sem NaN)
+    :param fnp_observado_dbz: campo observado (2D; NaN fora da cobertura)
+    :param fnp_pixel_coberto: pixels cobertos (2D, bool)
+    :param ff_limiar_dbz: limiar do evento
+    :param ft_escalas_km: lados das janelas (km)
+
+    :returns: {"1": fss, "5": fss, ...} (None onde indefinido)
+    """
+    lnp_evento_previsto = fnp_previsto_dbz >= ff_limiar_dbz
+
+    # NaN >= x é False: fora da cobertura não é evento
+    with np.errstate(invalid="ignore"):
+        lnp_evento_observado = fnp_observado_dbz >= ff_limiar_dbz
+
+    ldct_fss = {}
+
+    for li_escala_km in ft_escalas_km:
+        li_janela_pixels = max(1, int(round(li_escala_km / oc.CF_KM_POR_PIXEL)))
+
+        ldct_fss[str(li_escala_km)] = calcula_fss(lnp_evento_previsto, lnp_evento_observado,
+                                                  fnp_pixel_coberto, li_janela_pixels)
+    return ldct_fss
+
+# -------------------------------------------------------------------------------------
 def calcula_metricas_continuas(fnp_previsto_dbz: np.ndarray,
                                fnp_observado_dbz: np.ndarray) -> dict:
     """
@@ -191,8 +275,9 @@ def calcula_metricas(fnp_previsto_dbz: np.ndarray, fnp_observado_dbz: np.ndarray
     :param fnp_observado_dbz: campo observado (target)
     :param ft_limiares_dbz: limiares das métricas categóricas
 
-    :returns: {"pixels", "max_obs", "max_prev", "limiares": {"20": {...}, ...},
-               "pixels_eco", "mae_dbz", "bias_dbz"}
+    :returns: {"pixels", "max_obs", "max_prev", "limiares": {"20": {...,
+               "fss": {"1": ..., "5": ...}}, ...}, "pixels_eco", "mae_dbz",
+               "bias_dbz"}
     """
     # só os pixels cobertos pelo radar no observado (vetor 1D)
     lnp_pixel_coberto = np.isfinite(fnp_observado_dbz)
@@ -207,12 +292,18 @@ def calcula_metricas(fnp_previsto_dbz: np.ndarray, fnp_observado_dbz: np.ndarray
         "limiares": {},
     }
 
+    # o FSS precisa dos campos 2D (vizinhança), não só dos pixels cobertos
+    lnp_previsto_2d = _aplica_piso(fnp_previsto_dbz)
+
     for lf_limiar_dbz in ft_limiares_dbz:
         # chave sem casas decimais desnecessárias: 20.0 -> "20"
         ls_chave_limiar = f"{lf_limiar_dbz:g}"
 
-        ldct_metricas["limiares"][ls_chave_limiar] = calcula_metricas_categoricas(
-            lnp_previsto, lnp_observado, lf_limiar_dbz)
+        ldct_limiar = calcula_metricas_categoricas(lnp_previsto, lnp_observado, lf_limiar_dbz)
+        ldct_limiar["fss"] = calcula_fss_por_escala(lnp_previsto_2d, fnp_observado_dbz,
+                                                    lnp_pixel_coberto, lf_limiar_dbz)
+
+        ldct_metricas["limiares"][ls_chave_limiar] = ldct_limiar
 
     ldct_metricas.update(calcula_metricas_continuas(lnp_previsto, lnp_observado))
 

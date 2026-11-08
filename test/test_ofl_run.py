@@ -10,7 +10,7 @@ ambiente local (ofl_env.sh) mesmo sob o ambiente mínimo do cron
 
 2026.nov  mlabru  modo operacional: catálogo de teste com cappi_products;
                   --ultima-entrada, marcador last_input_, código 2 (série
-                  inválida) e previsão guardada para verificação
+                  inválida) e histórico de previsões (--historico-previsoes)
 
 2026.nov  mlabru  executa_optical_flow passa --target ao oflMain.py
 
@@ -265,7 +265,7 @@ def test_executa_optical_flow_passa_a_ultima_entrada_ao_oflmain(tmp_path):
     assert "--verify" not in llst_args
 
 # -------------------------------------------------------------------------------------
-def test_executa_optical_flow_com_verify_passa_a_previsao_anterior(tmp_path):
+def test_executa_optical_flow_com_verify_passa_o_historico(tmp_path):
     lpth_bin, lpth_args = _python_falso(tmp_path)
     ldct_env = _env_com_python_falso(tmp_path, lpth_bin, fb_verify=True)
 
@@ -274,8 +274,8 @@ def test_executa_optical_flow_com_verify_passa_a_previsao_anterior(tmp_path):
     assert 0 == lproc.returncode, lproc.stderr
     llst_args = lpth_args.read_text().splitlines()[0].split()
     assert "--verify" in llst_args
-    assert (str(tmp_path / "ofl/data/state/prev_CGU_250") ==
-            llst_args[llst_args.index("--previsao-anterior") + 1])
+    assert (str(tmp_path / "ofl/data/state/hist_CGU_250") ==
+            llst_args[llst_args.index("--historico-previsoes") + 1])
 
 # -------------------------------------------------------------------------------------
 @pytest.mark.parametrize("fi_codigo_saida, fb_avanca", [(0, True), (2, True), (1, False)])
@@ -303,32 +303,6 @@ def test_marcador_avanca_no_sucesso_e_na_serie_invalida(tmp_path, fi_codigo_said
     if 0 != fi_codigo_saida:
         lpth_gif = tmp_path / "ofl/data/output/CGU_250_now_opencv.gif"
         assert (CS_ROOT / "data/assets/no_cast.gif").read_bytes() == lpth_gif.read_bytes()
-
-# -------------------------------------------------------------------------------------
-def test_guarda_previsao_para_verificacao(tmp_path):
-    lpth_bin, _ = _python_falso(tmp_path)
-    ldct_env = _env_com_python_falso(tmp_path, lpth_bin, fb_verify=True)
-
-    lpth_temp = tmp_path / "ofl/data/temp/CGU_250"
-    (lpth_temp / "opencv").mkdir(parents=True)
-    (lpth_temp / "pysteps").mkdir()
-    (lpth_temp / "referencia.json").write_text("{}")
-    (lpth_temp / "opencv/CGU_250.npy").write_bytes(b"npy")
-    (lpth_temp / "opencv/CGU_250_01.png").write_bytes(b"png")
-
-    # previsão anterior a ser substituída
-    lpth_prev = tmp_path / "ofl/data/state/prev_CGU_250"
-    (lpth_prev / "rainymotion").mkdir(parents=True)
-
-    lproc = _executa_funcoes(ldct_env, "guarda_previsao_para_verificacao CGU_250")
-
-    assert 0 == lproc.returncode, lproc.stderr
-    assert "{}" == (lpth_prev / "referencia.json").read_text()
-    assert b"npy" == (lpth_prev / "opencv/CGU_250.npy").read_bytes()
-    # só a previsão (.npy), sem PNGs; backend sem .npy e o conteúdo antigo somem
-    assert not (lpth_prev / "opencv/CGU_250_01.png").exists()
-    assert not (lpth_prev / "pysteps").exists()
-    assert not (lpth_prev / "rainymotion").exists()
 
 # -------------------------------------------------------------------------------------
 def test_ativa_virtualenv(tmp_path):

@@ -8,6 +8,9 @@ testes unitários de oflMain (arg_parse, main() lendo sequência do catálogo
 SQLite, e o contrato de contenção de exceções de executa_backend -- nunca
 propaga, sempre retorna (nome, sucesso, erro))
 
+2026.nov  mlabru  histórico de previsões (--historico-previsoes): verificação
+                  tardia em todos os leads, "por_lead" e FSS no verify.json.
+
 2026.nov  mlabru  --limiar-dbz (padrão OFL_LIMIAR_CHUVA_DBZ/36) chega ao
                   backend e é gravado em referencia.json.
 
@@ -630,51 +633,100 @@ def test_arg_parse_operacional_recusa_filtros_de_sequencia(monkeypatch, capsys):
     assert "modo operacional" in capsys.readouterr().err
 
 # -------------------------------------------------------------------------------------
-def test_main_operacional_verifica_a_previsao_anterior(tmp_path, monkeypatch):
+def _passada(monkeypatch, lpth_db, lpth_cappi, lpth_saida, fi_ultima, lpth_hist, fb_verify=True):
+    """
+    uma passada operacional terminando em fi_ultima, com histórico.
+    """
+    llst_extra = ["--ultima-entrada", str(fi_ultima), "--historico-previsoes", str(lpth_hist)]
+    if fb_verify:
+        llst_extra.append("--verify")
+
+    monkeypatch.setattr(sys, "argv",
+                        _argv_operacional(lpth_db, lpth_cappi, lpth_saida, *llst_extra))
+    return no.main()
+
+# -------------------------------------------------------------------------------------
+def test_main_operacional_verifica_o_historico_em_todos_os_leads(tmp_path, monkeypatch):
+    llst_ts = [CI_T0_OPER + li * 600 for li in range(6)]
+    lpth_db = _make_catalog_operacional(tmp_path, llst_ts)
+    lpth_cappi = _make_cappi_nwc(tmp_path, "nwc400v2", "STI", 400, llst_ts)
+    lpth_hist = tmp_path / "hist"
+    _injeta_persistencia(monkeypatch, [])
+
+    # 1a passada (série 0..3): nada a verificar, guarda a previsão de t3
+    assert no.CI_SAIDA_OK == _passada(monkeypatch, lpth_db, lpth_cappi, tmp_path / "s3",
+                                      llst_ts[3], lpth_hist)
+    assert not (tmp_path / "s3" / "verify.json").exists()
+    assert (lpth_hist / f"{llst_ts[3]}.npz").exists()
+
+    # 2a (série 1..4): verifica t3 no lead +1
+    assert no.CI_SAIDA_OK == _passada(monkeypatch, lpth_db, lpth_cappi, tmp_path / "s4",
+                                      llst_ts[4], lpth_hist)
+
+    # 3a (série 2..5): verifica t4 no lead +1 e t3 no lead +2
+    lpth_saida = tmp_path / "s5"
+    assert no.CI_SAIDA_OK == _passada(monkeypatch, lpth_db, lpth_cappi, lpth_saida,
+                                      llst_ts[5], lpth_hist)
+
+    ldct_v = __import__("json").loads((lpth_saida / "verify.json").read_text())
+
+    # topo = menor lead, com as chaves lidas pelo tst_report.sh
+    assert 1 == ldct_v["lead"]
+    assert llst_ts[4] == ldct_v["referencia"]
+    assert llst_ts[5] == ldct_v["target"]
+    assert "operacional" == ldct_v["modo"]
+    assert 1.0 == ldct_v["backends"]["opencv"]["limiares"]["36"]["csi"]
+    assert 1.0 == ldct_v["persistencia"]["limiares"]["36"]["csi"]
+    # FSS por escala
+    assert 1.0 == ldct_v["backends"]["opencv"]["limiares"]["36"]["fss"]["5"]
+
+    # todos os leads
+    assert ["1", "2"] == sorted(ldct_v["por_lead"])
+    assert 2 == ldct_v["por_lead"]["2"]["lead"]
+    assert llst_ts[3] == ldct_v["por_lead"]["2"]["referencia"]
+
+# -------------------------------------------------------------------------------------
+def test_main_operacional_historico_sem_verify_so_guarda(tmp_path, monkeypatch):
     llst_ts = [CI_T0_OPER + li * 600 for li in range(5)]
     lpth_db = _make_catalog_operacional(tmp_path, llst_ts)
     lpth_cappi = _make_cappi_nwc(tmp_path, "nwc400v2", "STI", 400, llst_ts)
+    lpth_hist = tmp_path / "hist"
     _injeta_persistencia(monkeypatch, [])
 
-    # passada anterior: série 0..3
-    lpth_anterior = tmp_path / "anterior"
-    monkeypatch.setattr(sys, "argv",
-                        _argv_operacional(lpth_db, lpth_cappi, lpth_anterior,
-                                          "--ultima-entrada", str(llst_ts[3])))
-    assert no.CI_SAIDA_OK == no.main()
+    for li_ultima, ls_saida in ((llst_ts[3], "s3"), (llst_ts[4], "s4")):
+        assert no.CI_SAIDA_OK == _passada(monkeypatch, lpth_db, lpth_cappi, tmp_path / ls_saida,
+                                          li_ultima, lpth_hist, fb_verify=False)
 
-    # esta passada: série 1..4, verifica a anterior contra o volume 4
-    lpth_saida = tmp_path / "saida"
-    monkeypatch.setattr(sys, "argv",
-                        _argv_operacional(lpth_db, lpth_cappi, lpth_saida,
-                                          "--ultima-entrada", str(llst_ts[4]), "--verify",
-                                          "--previsao-anterior", str(lpth_anterior)))
-    assert no.CI_SAIDA_OK == no.main()
-
-    ldct_v = __import__("json").loads((lpth_saida / "verify.json").read_text())
-    assert 1 == ldct_v["lead"]
-    assert llst_ts[3] == ldct_v["referencia"]
-    assert llst_ts[4] == ldct_v["target"]
-    assert "operacional" == ldct_v["modo"]
-    # mesmas chaves do modo por sequência (lidas pelo tst_report.sh)
-    assert 1.0 == ldct_v["backends"]["opencv"]["limiares"]["36"]["csi"]
-    assert 1.0 == ldct_v["persistencia"]["limiares"]["36"]["csi"]
+    assert not (tmp_path / "s4" / "verify.json").exists()
+    assert 2 == len(list(lpth_hist.glob("*.npz")))
 
 # -------------------------------------------------------------------------------------
-def test_main_operacional_verify_sem_previsao_anterior_nao_falha(tmp_path, monkeypatch):
+def test_main_operacional_verify_sem_historico_nao_falha(tmp_path, monkeypatch):
     llst_ts = [CI_T0_OPER + li * 600 for li in range(4)]
     lpth_db = _make_catalog_operacional(tmp_path, llst_ts)
     lpth_cappi = _make_cappi_nwc(tmp_path, "nwc400v2", "STI", 400, llst_ts)
     lpth_saida = tmp_path / "saida"
     _injeta_persistencia(monkeypatch, [])
 
+    # sem --historico-previsoes: nada a verificar, nada guardado
     monkeypatch.setattr(sys, "argv",
                         _argv_operacional(lpth_db, lpth_cappi, lpth_saida, "--operacional",
-                                          "--verify", "--previsao-anterior",
-                                          str(tmp_path / "nao_existe")))
+                                          "--verify"))
 
     assert no.CI_SAIDA_OK == no.main()
     assert not (lpth_saida / "verify.json").exists()
+
+# -------------------------------------------------------------------------------------
+def test_arg_parse_historico_so_no_modo_operacional(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["oflMain.py", "-r", "STI", "-a", "400",
+                                      "--historico-previsoes", "/tmp/x"])
+    try:
+        no.arg_parse()
+        assert False, "deveria ter recusado"
+    except SystemExit as le_saida:
+        assert 2 == le_saida.code
+
+    assert "modo operacional" in capsys.readouterr().err
 
 # -------------------------------------------------------------------------------------
 def test_main_limiar_dbz_chega_ao_backend(tmp_path, monkeypatch):

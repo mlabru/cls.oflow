@@ -14,7 +14,8 @@
 #   recente?
 #     -> executa_optical_flow (oflMain.py --ultima-entrada: PNGs + .npy em
 #        data/temp/<R>_<A>/)
-#     -> [OFL_VERIFY] guarda a previsão em data/state/prev_<R>_<A>/
+#        ([OFL_VERIFY] o oflMain.py verifica/atualiza o histórico de
+#        previsões em data/state/hist_<R>_<A>/)
 #     -> gera_gifs (rotaciona now->prv, oflMakGIF.py, "sem previsão" onde faltar)
 #     -> grava o marcador last_input_<R>_<A> (se deu certo ou se a série
 #        é inválida)
@@ -24,6 +25,11 @@
 # terminar com código != 0, o "wait -n" falha e o set -e ABORTA a varredura
 # inteira. Por isso todo caminho normal ("nada a fazer" incluído) termina
 # com "return 0".
+#
+# 2026.nov  mlabru  verificação tardia de todos os leads: com OFL_VERIFY,
+#                   --historico-previsoes data/state/hist_<R>_<A>/ (o
+#                   oflMain.py guarda e verifica); removido o
+#                   guarda_previsao_para_verificacao (state/prev_<R>_<A>/)
 #
 # 2026.nov  mlabru  executa_optical_flow passa --limiar-dbz (OFL_LIMIAR_CHUVA_DBZ)
 #
@@ -379,45 +385,6 @@ acumula_verificacao()
 } # acumula_verificacao
 
 # -------------------------------------------------------------------------------------
-# guarda a previsão desta passada (referencia.json + <backend>/<prefixo>.npy)
-# em data/state/prev_<prefixo>/, para a passada seguinte verificá-la contra
-# o volume que então já terá sido observado (--previsao-anterior). Só com
-# OFL_VERIFY=true. Troca atômica: monta num temporário e renomeia.
-#
-# uso: guarda_previsao_para_verificacao <prefixo>
-#
-guarda_previsao_para_verificacao()
-{
-    local ls_prefixo="$1"
-    local ls_origem="${OFL_TEMP}/${ls_prefixo}"
-    local ls_destino="${OFL_STATE}/prev_${ls_prefixo}"
-    local ls_temporario="${OFL_STATE}/.prev_${ls_prefixo}.tmp"
-
-    if [ ! -f "${ls_origem}/referencia.json" ]; then
-        return 0
-    fi
-
-    rm -rf "${ls_temporario}"
-    mkdir -p "${ls_temporario}"
-    cp "${ls_origem}/referencia.json" "${ls_temporario}/"
-
-    local ls_npy ls_backend
-    for ls_npy in "${ls_origem}"/*/"${ls_prefixo}.npy"; do
-        if [ ! -f "${ls_npy}" ]; then
-            continue
-        fi
-
-        ls_backend=$(basename "$(dirname "${ls_npy}")")
-        mkdir -p "${ls_temporario}/${ls_backend}"
-        cp "${ls_npy}" "${ls_temporario}/${ls_backend}/"
-    done
-
-    rm -rf "${ls_destino}"
-    mv "${ls_temporario}" "${ls_destino}"
-
-} # guarda_previsao_para_verificacao
-
-# -------------------------------------------------------------------------------------
 # roda o oflMain.py para o par, no modo operacional: entradas = os 4 volumes
 # observados que terminam em <última entrada>. Saída em
 # data/temp/<prefixo>/<backend>/.
@@ -426,8 +393,10 @@ guarda_previsao_para_verificacao()
 # oflMain.py processa EXATAMENTE a série cuja entrada vai para o marcador,
 # mesmo que o 27.nowcast catalogue um volume novo no meio do caminho.
 #
-# com OFL_VERIFY=true, verifica a previsão da passada anterior
-# (data/state/prev_<prefixo>/) contra o volume mais novo.
+# com OFL_VERIFY=true, passa o histórico de previsões do par
+# (data/state/hist_<prefixo>/, ver apps/work/ofl_historico.py): o oflMain.py
+# verifica contra o volume mais novo as previsões guardadas que o alcançam
+# (leads +1..+6), guarda a desta passada e apaga as vencidas.
 #
 # retorna o código de saída do oflMain.py: 0 = ao menos um backend
 # concluiu; OFL_SAIDA_SEM_SERIE_VALIDA = série com buraco; outro = erro
@@ -446,7 +415,7 @@ executa_optical_flow()
 
     local larr_opcao_verify=()
     if [ "${OFL_VERIFY}" = true ]; then
-        larr_opcao_verify=(--verify --previsao-anterior "${OFL_STATE}/prev_${ls_prefixo}")
+        larr_opcao_verify=(--verify --historico-previsoes "${OFL_STATE}/hist_${ls_prefixo}")
     fi
 
     local li_codigo_saida=0
@@ -687,10 +656,6 @@ processa_par_com_lock()
     local li_falhou=1
     if (( 0 == li_codigo_saida )); then
         li_falhou=0
-    fi
-
-    if (( 0 == li_falhou )) && [ "${OFL_VERIFY}" = true ]; then
-        guarda_previsao_para_verificacao "${ls_prefixo}"
     fi
 
     gera_gifs "${ls_prefixo}" "${li_falhou}"
