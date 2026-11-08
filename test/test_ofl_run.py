@@ -8,6 +8,10 @@ testes de ofl_run.sh/ofl_cron.sh: catálogo inacessível é erro (rc 1, nunca
 criado nem silenciado), catálogo sem pares gera aviso, e o ofl_cron.sh lê o
 ambiente local (ofl_env.sh) mesmo sob o ambiente mínimo do cron
 
+2026.nov  mlabru  modo operacional: catálogo de teste com cappi_products;
+                  --ultima-entrada, marcador last_input_, código 2 (série
+                  inválida) e previsão guardada para verificação
+
 2026.nov  mlabru  executa_optical_flow passa --target ao oflMain.py
 
 2026.out  mlabru  GIF montado (mosaico) na rotação e no aviso de erro
@@ -37,14 +41,23 @@ pytestmark = pytest.mark.skipif(shutil.which("bash") is None or shutil.which("sq
 
 # < helpers >----------------------------------------------------------------------------
 
-def _catalog(fpth_db: pathlib.Path, flst_seq: list) -> pathlib.Path:
+def _catalog(fpth_db: pathlib.Path, flst_produtos: list) -> pathlib.Path:
     """
-    cria um catálogo mínimo (sequences, radar_sites) com as sequências dadas.
+    cria um catálogo mínimo (cappi_products, radar_sites) com os CAPPIs
+    dados: (radar, alcance, timestamp) = observado e pronto, ou
+    (radar, alcance, timestamp, origin, status).
     """
+    llst_linhas = []
+    for lt_produto in flst_produtos:
+        if 3 == len(lt_produto):
+            lt_produto = lt_produto + ("observed", 2)
+        llst_linhas.append(lt_produto)
+
     lcon = sqlite3.connect(fpth_db)
-    lcon.execute("CREATE TABLE sequences (radar TEXT, alcance INTEGER, target INTEGER)")
+    lcon.execute("""CREATE TABLE cappi_products (radar TEXT, alcance INTEGER,
+                    timestamp INTEGER, origin TEXT, status INTEGER)""")
     lcon.execute("CREATE TABLE radar_sites (radar TEXT)")
-    lcon.executemany("INSERT INTO sequences VALUES (?, ?, ?)", flst_seq)
+    lcon.executemany("INSERT INTO cappi_products VALUES (?, ?, ?, ?, ?)", llst_linhas)
     lcon.commit()
     lcon.close()
 
@@ -100,7 +113,7 @@ def test_catalogo_sem_tabelas_e_erro(tmp_path):
     li_rc, ls_log = _run(tmp_path, lpth_db)
 
     assert 1 == li_rc
-    assert "sem as tabelas sequences/radar_sites" in ls_log
+    assert "sem as tabelas cappi_products/radar_sites" in ls_log
 
 # -------------------------------------------------------------------------------------
 def test_catalogo_sem_pares_gera_aviso(tmp_path):
@@ -114,8 +127,11 @@ def test_catalogo_sem_pares_gera_aviso(tmp_path):
 
 # -------------------------------------------------------------------------------------
 def test_conta_pares_e_registra_caminho_do_catalogo(tmp_path):
-    # target antigo: processa_par descarta pela idade, sem rodar o python
-    lpth_db = _catalog(tmp_path / "catalog.db", [("CGU", 250, 1000), ("PCO", 400, 1000)])
+    # volume antigo: processa_par descarta pela idade, sem rodar o python.
+    # Interpolado e falho não contam como par (MNS)
+    lpth_db = _catalog(tmp_path / "catalog.db", [("CGU", 250, 1000), ("PCO", 400, 1000),
+                                                 ("MNS", 250, 1000, "interpolated", 2),
+                                                 ("MNS", 400, 1000, "observed", 3)])
 
     li_rc, ls_log = _run(tmp_path, lpth_db)
 
@@ -124,14 +140,14 @@ def test_conta_pares_e_registra_caminho_do_catalogo(tmp_path):
     assert "varredura concluída (2 pares)" in ls_log
 
 # -------------------------------------------------------------------------------------
-def test_sequencia_antiga_loga_target_em_utc_e_idade(tmp_path):
-    # target = 1970-01-01 00:16:40 UTC: idade em dias, limite padrão de 2 h
+def test_entrada_antiga_loga_em_utc_e_idade(tmp_path):
+    # volume = 1970-01-01 00:16:40 UTC: idade em dias, limite padrão de 2 h
     lpth_db = _catalog(tmp_path / "catalog.db", [("CGU", 250, 1000)])
 
     li_rc, ls_log = _run(tmp_path, lpth_db)
 
     assert 0 == li_rc
-    assert ("[warn]: sequência muito antiga para CGU_250 (target=1000"
+    assert ("[warn]: última entrada muito antiga para CGU_250 (entrada=1000"
             " = 1970-01-01 00:16:40 UTC, idade ") in ls_log
     assert " > limite 2h00min)." in ls_log
 
@@ -187,28 +203,131 @@ def test_sem_asset_na_arvore_de_dados_usa_o_do_repositorio(tmp_path):
     assert lpth_gif.is_file()
 
 # -------------------------------------------------------------------------------------
-def test_executa_optical_flow_passa_o_target_ao_oflmain(tmp_path):
-    # python3 falso no PATH: grava os argumentos recebidos e sai com 0. O
-    # oflMain.py tem de processar EXATAMENTE o target que vai para o marcador
-    lpth_bin = tmp_path / "bin"
-    lpth_bin.mkdir()
-    lpth_args = tmp_path / "args.txt"
+def _python_falso(fpth_tmp: pathlib.Path, fi_codigo_saida: int=0) -> tuple:
+    """
+    python3 falso para pôr no PATH: acrescenta os argumentos de cada chamada
+    (uma linha por chamada; a 1a é a do oflMain.py) e sai com fi_codigo_saida.
+
+    :returns: (diretório bin, arquivo onde os argumentos são gravados)
+    """
+    lpth_bin = fpth_tmp / "bin"
+    lpth_bin.mkdir(exist_ok=True)
+    lpth_args = fpth_tmp / "args.txt"
     lpth_py = lpth_bin / "python3"
-    lpth_py.write_text(f'#!/bin/sh\necho "$@" > "{lpth_args}"\nexit 0\n')
+    lpth_py.write_text(f'#!/bin/sh\necho "$@" >> "{lpth_args}"\nexit {fi_codigo_saida}\n')
     lpth_py.chmod(0o755)
 
+    return lpth_bin, lpth_args
+
+# -------------------------------------------------------------------------------------
+def _env_com_python_falso(fpth_tmp: pathlib.Path, fpth_bin: pathlib.Path,
+                          fpth_db: pathlib.Path=None, fb_verify: bool=False) -> dict:
+    """
+    ambiente limpo (sem OFL_/MET_ da máquina), com o python3 falso no PATH,
+    idade sem limite e, opcionalmente, catálogo e OFL_VERIFY.
+    """
     ldct_env = {lk: lv for lk, lv in os.environ.items()
                 if not lk.startswith(("OFL_", "MET_"))}
-    ldct_env["OFL_PATH"] = str(tmp_path / "ofl")
-    ldct_env["PATH"] = f"{lpth_bin}:{ldct_env['PATH']}"
+    ldct_env["OFL_PATH"] = str(fpth_tmp / "ofl")
+    ldct_env["OFL_AGE_MAX_SECS"] = "0"
+    ldct_env["PATH"] = f"{fpth_bin}:{ldct_env['PATH']}"
 
-    ls_cmd = (f'source "{CS_ROOT / "ofl_common.sh"}"; mkdir -p "$OFL_LOGS" "$OFL_OUT"; '
-              "executa_optical_flow CGU 250 CGU_250 1792419023")
-    lproc = subprocess.run(["bash", "-c", ls_cmd], env=ldct_env, capture_output=True, text=True)
+    if fpth_db is not None:
+        ldct_env["OFL_CATALOG_DB"] = str(fpth_db)
+
+    if fb_verify:
+        ldct_env["OFL_VERIFY"] = "true"
+
+    return ldct_env
+
+# -------------------------------------------------------------------------------------
+def _executa_funcoes(fdct_env: dict, fs_comandos: str) -> subprocess.CompletedProcess:
+    """
+    faz o source do ofl_common.sh, cria a árvore de dados e roda os comandos.
+    """
+    ls_cmd = (f'source "{CS_ROOT / "ofl_common.sh"}"; '
+              'mkdir -p "$OFL_LOGS" "$OFL_OUT" "$OFL_STATE" "$OFL_TEMP"; ' + fs_comandos)
+
+    return subprocess.run(["bash", "-c", ls_cmd], env=fdct_env, capture_output=True, text=True)
+
+# -------------------------------------------------------------------------------------
+def test_executa_optical_flow_passa_a_ultima_entrada_ao_oflmain(tmp_path):
+    # o oflMain.py tem de processar EXATAMENTE a entrada que vai para o marcador
+    lpth_bin, lpth_args = _python_falso(tmp_path)
+    ldct_env = _env_com_python_falso(tmp_path, lpth_bin)
+
+    lproc = _executa_funcoes(ldct_env, "executa_optical_flow CGU 250 CGU_250 1792419023")
 
     assert 0 == lproc.returncode, lproc.stderr
-    llst_args = lpth_args.read_text().split()
-    assert "1792419023" == llst_args[llst_args.index("--target") + 1]
+    llst_args = lpth_args.read_text().splitlines()[0].split()
+    assert "1792419023" == llst_args[llst_args.index("--ultima-entrada") + 1]
+    assert "--verify" not in llst_args
+
+# -------------------------------------------------------------------------------------
+def test_executa_optical_flow_com_verify_passa_a_previsao_anterior(tmp_path):
+    lpth_bin, lpth_args = _python_falso(tmp_path)
+    ldct_env = _env_com_python_falso(tmp_path, lpth_bin, fb_verify=True)
+
+    lproc = _executa_funcoes(ldct_env, "executa_optical_flow CGU 250 CGU_250 1792419023")
+
+    assert 0 == lproc.returncode, lproc.stderr
+    llst_args = lpth_args.read_text().splitlines()[0].split()
+    assert "--verify" in llst_args
+    assert (str(tmp_path / "ofl/data/state/prev_CGU_250") ==
+            llst_args[llst_args.index("--previsao-anterior") + 1])
+
+# -------------------------------------------------------------------------------------
+@pytest.mark.parametrize("fi_codigo_saida, fb_avanca", [(0, True), (2, True), (1, False)])
+def test_marcador_avanca_no_sucesso_e_na_serie_invalida(tmp_path, fi_codigo_saida, fb_avanca):
+    # 2 = série inválida (definitivo: avança); 1 = erro (passageiro: tenta de novo)
+    lpth_db = _catalog(tmp_path / "catalog.db", [("CGU", 250, 1000), ("CGU", 250, 1600),
+                                                 ("CGU", 250, 2200, "interpolated", 2)])
+    lpth_bin, lpth_args = _python_falso(tmp_path, fi_codigo_saida)
+    ldct_env = _env_com_python_falso(tmp_path, lpth_bin, lpth_db)
+
+    lproc = _executa_funcoes(ldct_env, "processa_par CGU 250")
+
+    assert 0 == lproc.returncode, lproc.stderr
+    # a última entrada é o observado mais novo (o interpolado é ignorado)
+    llst_args = lpth_args.read_text().splitlines()[0].split()
+    assert "1600" == llst_args[llst_args.index("--ultima-entrada") + 1]
+
+    lpth_marcador = tmp_path / "ofl/data/state/last_input_CGU_250"
+    if fb_avanca:
+        assert "1600" == lpth_marcador.read_text().strip()
+    else:
+        assert not lpth_marcador.exists()
+
+    # sem previsão: os GIFs "now" recebem o aviso (cópia do repositório)
+    if 0 != fi_codigo_saida:
+        lpth_gif = tmp_path / "ofl/data/output/CGU_250_now_opencv.gif"
+        assert (CS_ROOT / "data/assets/no_cast.gif").read_bytes() == lpth_gif.read_bytes()
+
+# -------------------------------------------------------------------------------------
+def test_guarda_previsao_para_verificacao(tmp_path):
+    lpth_bin, _ = _python_falso(tmp_path)
+    ldct_env = _env_com_python_falso(tmp_path, lpth_bin, fb_verify=True)
+
+    lpth_temp = tmp_path / "ofl/data/temp/CGU_250"
+    (lpth_temp / "opencv").mkdir(parents=True)
+    (lpth_temp / "pysteps").mkdir()
+    (lpth_temp / "referencia.json").write_text("{}")
+    (lpth_temp / "opencv/CGU_250.npy").write_bytes(b"npy")
+    (lpth_temp / "opencv/CGU_250_01.png").write_bytes(b"png")
+
+    # previsão anterior a ser substituída
+    lpth_prev = tmp_path / "ofl/data/state/prev_CGU_250"
+    (lpth_prev / "rainymotion").mkdir(parents=True)
+
+    lproc = _executa_funcoes(ldct_env, "guarda_previsao_para_verificacao CGU_250")
+
+    assert 0 == lproc.returncode, lproc.stderr
+    assert "{}" == (lpth_prev / "referencia.json").read_text()
+    assert b"npy" == (lpth_prev / "opencv/CGU_250.npy").read_bytes()
+    # só a previsão (.npy), sem PNGs; backend sem .npy e o conteúdo antigo somem
+    assert not (lpth_prev / "opencv/CGU_250_01.png").exists()
+    assert not (lpth_prev / "pysteps").exists()
+    assert not (lpth_prev / "rainymotion").exists()
 
 # -------------------------------------------------------------------------------------
 def test_ativa_virtualenv(tmp_path):

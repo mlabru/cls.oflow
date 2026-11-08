@@ -5,7 +5,7 @@
 #
 # ofl_run.sh
 # uma passada do nowcast: para cada par radar/alcance do catálogo, gera o
-# optical flow e os GIFs se houver sequência nova (ver processa_par em
+# optical flow e os GIFs se houver volume observado novo (ver processa_par em
 # ofl_common.sh), e termina. A repetição fica por conta do cron (ofl_cron.sh).
 #
 # só uma execução por vez: se a anterior ainda estiver rodando (lock de
@@ -16,6 +16,9 @@
 #
 # ATENÇÃO: chamado pelo ambiente de teste (21.mvol/04.dvl/tst_env/
 # tst_cycle.sh) por este nome e sem argumentos. Não renomear.
+#
+# 2026.nov  mlabru  pares lidos de cappi_products (modo operacional, ver
+#                   ofl_common.sh)
 #
 # 2026.out  mlabru  normalização com 21.mvol/27.nowcast: corpo do topo em
 #                   main() + OFL_RUN_NO_MAIN (carregar sem executar, nos

@@ -8,6 +8,9 @@ testes unitários de ofl_catalog (caminho do CAPPI com preset e fallback
 plano, filtros preset/quality, conversão do "fora da cobertura" em NaN e
 meio-lado da grade)
 
+2026.nov  mlabru  modo operacional: busca_entradas_operacionais e
+                  verifica_espacamento
+
 2026.out  mlabru  nomes novos das funções testadas (refatoração de legibilidade)
 
 2026.out  mlabru  initial version (Linux/Python)
@@ -122,5 +125,69 @@ def test_carrega_pilha_cappi_empilha_na_ordem(tmp_path):
 def test_calcula_raio_da_grade_km_das_grades_dos_presets():
     assert 250.0 == oc.calcula_raio_da_grade_km((500, 500))
     assert 300.0 == oc.calcula_raio_da_grade_km((4, 600, 600))
+
+# < modo operacional >-------------------------------------------------------------------
+
+CI_T0 = 1_781_000_000
+
+def _catalogo_de_produtos(tmp_path, flst_produtos: list) -> sqlite3.Connection:
+    """
+    catálogo só com cappi_products; cada produto é
+    (timestamp, preset, origin, status) do par STI 250.
+    """
+    lpth_db = tmp_path / "catalog.db"
+    lconn = sqlite3.connect(lpth_db)
+    lconn.execute("""CREATE TABLE cappi_products (radar TEXT, alcance INTEGER,
+                     timestamp INTEGER, preset TEXT, origin TEXT, status INTEGER)""")
+    for lt_produto in flst_produtos:
+        lconn.execute("INSERT INTO cappi_products VALUES ('STI', 250, ?, ?, ?, ?)", lt_produto)
+    lconn.commit()
+    lconn.close()
+
+    return oc.abre_catalogo_somente_leitura(str(lpth_db))
+
+# -------------------------------------------------------------------------------------
+def test_busca_entradas_operacionais_pega_os_4_observados_mais_recentes(tmp_path):
+    llst = [(CI_T0 + li * 600, "nwc250v2", "observed", 2) for li in range(6)]
+    # interpolado, falho e de outro alcance/preset não entram
+    llst.append((CI_T0 + 6 * 600, "nwc250v2", "interpolated", 2))
+    llst.append((CI_T0 + 7 * 600, "nwc250v2", "observed", 3))
+    lconn = _catalogo_de_produtos(tmp_path, llst)
+
+    ldct = oc.busca_entradas_operacionais(lconn, "STI", 250)
+
+    assert [CI_T0 + li * 600 for li in range(2, 6)] == oc.lista_timestamps_de_entrada(ldct)
+    assert "nwc250v2" == ldct["preset"]
+    assert ldct["target"] is None
+    assert oc.busca_entradas_operacionais(lconn, "STI", 400) is None
+
+# -------------------------------------------------------------------------------------
+def test_busca_entradas_operacionais_ate_a_ultima_entrada_pedida(tmp_path):
+    llst = [(CI_T0 + li * 600, "nwc250v2", "observed", 2) for li in range(6)]
+    lconn = _catalogo_de_produtos(tmp_path, llst)
+
+    ldct = oc.busca_entradas_operacionais(lconn, "STI", 250, fi_ultima_entrada=CI_T0 + 3 * 600)
+
+    assert [CI_T0 + li * 600 for li in range(4)] == oc.lista_timestamps_de_entrada(ldct)
+
+# -------------------------------------------------------------------------------------
+def test_busca_entradas_operacionais_serie_curta_e_parcial(tmp_path):
+    llst = [(CI_T0 + li * 600, "nwc250v2", "observed", 2) for li in range(2)]
+    lconn = _catalogo_de_produtos(tmp_path, llst)
+
+    ldct = oc.busca_entradas_operacionais(lconn, "STI", 250)
+
+    # input_1 é sempre o mais antigo
+    assert [CI_T0, CI_T0 + 600] == oc.lista_timestamps_de_entrada(ldct)
+    assert "só 2 volume(s)" in oc.verifica_espacamento(oc.lista_timestamps_de_entrada(ldct))
+
+# -------------------------------------------------------------------------------------
+def test_verifica_espacamento():
+    # oscilação real do radar (~586..622 s) é aceita
+    assert oc.verifica_espacamento([0, 586, 1208, 1810]) is None
+    # um volume perdido (buraco de 20 min) invalida a série
+    assert "1200 s" in oc.verifica_espacamento([0, 600, 1800, 2400])
+    # volumes próximos demais também
+    assert oc.verifica_espacamento([0, 600, 900, 1500]) is not None
 
 # < the end >----------------------------------------------------------------------------

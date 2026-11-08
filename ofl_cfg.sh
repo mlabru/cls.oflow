@@ -14,6 +14,8 @@
 # OFL_AGE_MAX_SECS, OFL_TIMEOUT_SECS e OFL_VERIFY são usados pelo ambiente
 # de teste (21.mvol/04.dvl/tst_env/tst_setup.sh). Não renomear.
 #
+# 2026.nov  mlabru  OFL_SAIDA_SEM_SERIE_VALIDA (modo operacional do oflMain.py)
+#
 # 2026.nov  mlabru  a lib comum agora se chama cls_common.sh (era
 #                   met_common.sh, que não está mais no repositório)
 #
@@ -58,7 +60,8 @@ OFL_HOST=$(hostname)
 #     logs/               ofl_main.log, ofl_main.err
 #     data/assets/        no_cast.gif (GIF de "sem previsão")
 #     data/output/        <R>_<A>_now_<backend>.gif, _prv_, <R>_<A>_verify.jsonl
-#     data/state/         locks e marcadores last_target_<R>_<A>
+#     data/state/         locks, marcadores last_input_<R>_<A> e (OFL_VERIFY)
+#                         prev_<R>_<A>/ (previsão anterior, para verificar)
 #     data/temp/          saída do oflMain.py, apagada depois do GIF
 #     data/cache/mapa/    cache das feições do mapa (ofl_mapa.py)
 
@@ -139,6 +142,10 @@ OFL_GIF_MOSAICO="mosaico"
 # todos os GIFs de um par (um por backend + o montado): rotação now -> prv e
 # aviso de "sem previsão" valem para todos
 OFL_GIFS_POR_PAR=("${OFL_BACKENDS[@]}" "${OFL_GIF_MOSAICO}")
+
+# código de saída do oflMain.py para "sem série de entrada válida" (buraco
+# na série; oflMain.CI_SAIDA_SEM_SERIE_VALIDA): não é erro, avança o marcador
+OFL_SAIDA_SEM_SERIE_VALIDA=2
 
 # GIF mostrado no lugar de um backend que não gerou previsão (em OFL_ASSETS)
 OFL_GIF_SEM_PREVISAO="no_cast.gif"

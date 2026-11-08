@@ -8,6 +8,9 @@ testes unitários de oflMain (arg_parse, main() lendo sequência do catálogo
 SQLite, e o contrato de contenção de exceções de executa_backend -- nunca
 propaga, sempre retorna (nome, sucesso, erro))
 
+2026.nov  mlabru  modo operacional (--operacional/--ultima-entrada), código
+                  de saída 2 e verificação da previsão anterior.
+
 2026.out  mlabru  backends injetados via MLST_BACKENDS_DISPONIVEIS e
                   gera_nowcast(); tarefas como no.TarefaBackend.
 
@@ -487,5 +490,163 @@ def test_executa_backend_excecao_do_backend_e_contida(monkeypatch, tmp_path):
     assert "opencv" == ls_nome
     assert lv_ok is False
     assert "falha simulada no backend" == ls_erro
+
+# < modo operacional >-------------------------------------------------------------------
+
+CI_T0_OPER = 1_781_000_000
+
+def _make_catalog_operacional(tmp_path, flst_timestamps: list,
+                              fs_preset: str="nwc400v2") -> pathlib.Path:
+    """
+    catálogo com cappi_products (só observados prontos) + radar_sites, sem
+    nenhuma linha em sequences: o modo operacional não depende dela.
+    """
+    lpth_db = tmp_path / "catalog.db"
+    lconn = sqlite3.connect(lpth_db)
+    lconn.execute("""CREATE TABLE cappi_products (radar TEXT, alcance INTEGER,
+                     timestamp INTEGER, preset TEXT, origin TEXT, status INTEGER,
+                     cappi_path TEXT)""")
+    lconn.execute("""CREATE TABLE radar_sites (radar TEXT PRIMARY KEY,
+                     latitude REAL, longitude REAL, altitude REAL)""")
+    for li_ts in flst_timestamps:
+        lconn.execute("INSERT INTO cappi_products VALUES ('STI', 400, ?, ?, 'observed', 2, NULL)",
+                      (li_ts, fs_preset))
+    lconn.execute("INSERT INTO radar_sites VALUES ('STI', -29.225, -54.930, 430.0)")
+    lconn.commit()
+    lconn.close()
+
+    return lpth_db
+
+# -------------------------------------------------------------------------------------
+def _injeta_persistencia(monkeypatch, flst_chamadas: list) -> None:
+    """
+    backend "opencv" falso: previsão = persistência do último frame.
+    """
+    def _apply(f_refl, ft_radar, **k):
+        flst_chamadas.append(f_refl)
+        lnp_last = np.nan_to_num(f_refl[-1], nan=-32.0)
+        return obc.ResultadoNowcast(np.stack([lnp_last] * k["fi_num_passos"]), None, {})
+
+    lmod_fake = type(sys)("ofl_opencv_fake_oper")
+    lmod_fake.gera_nowcast = _apply
+    _injeta_backend(monkeypatch, "opencv", lmod_fake)
+    monkeypatch.setattr(no, "MLST_BACKENDS_DISPONIVEIS", ["opencv"])
+    monkeypatch.setattr(no.mp, "Pool", _PoolSerial)
+
+# -------------------------------------------------------------------------------------
+def _argv_operacional(lpth_db, lpth_cappi, lpth_saida, *flst_extra) -> list:
+    return ["oflMain.py", "-r", "STI", "-a", "400", "-p", "STI_400",
+            "--catalog", str(lpth_db), "--cappi-dir", str(lpth_cappi),
+            "-s", str(lpth_saida), *flst_extra]
+
+# -------------------------------------------------------------------------------------
+def test_main_operacional_parte_do_ultimo_volume_observado(tmp_path, monkeypatch):
+    llst_ts = [CI_T0_OPER + li * 600 for li in range(5)]
+    lpth_db = _make_catalog_operacional(tmp_path, llst_ts)
+    lpth_cappi = _make_cappi_nwc(tmp_path, "nwc400v2", "STI", 400, llst_ts)
+    lpth_saida = tmp_path / "saida"
+
+    llst_chamadas = []
+    _injeta_persistencia(monkeypatch, llst_chamadas)
+    monkeypatch.setattr(sys, "argv",
+                        _argv_operacional(lpth_db, lpth_cappi, lpth_saida, "--operacional"))
+
+    assert no.CI_SAIDA_OK == no.main()
+
+    # 4 entradas: os volumes 1..4 (o mais novo é o último observado)
+    assert 4 == llst_chamadas[0].shape[0]
+    ldct_r = __import__("json").loads((lpth_saida / "referencia.json").read_text())
+    assert llst_ts[4] == ldct_r["referencia"]
+    assert ldct_r["target"] is None
+    assert "operacional" == ldct_r["modo"]
+    assert "nwc400v2" == ldct_r["preset"]
+
+# -------------------------------------------------------------------------------------
+def test_main_operacional_serie_com_buraco_retorna_2(tmp_path, monkeypatch):
+    # volume perdido entre o 2o e o 3o
+    llst_ts = [CI_T0_OPER, CI_T0_OPER + 600, CI_T0_OPER + 1800, CI_T0_OPER + 2400]
+    lpth_db = _make_catalog_operacional(tmp_path, llst_ts)
+    lpth_cappi = _make_cappi_nwc(tmp_path, "nwc400v2", "STI", 400, llst_ts)
+
+    llst_chamadas = []
+    _injeta_persistencia(monkeypatch, llst_chamadas)
+    monkeypatch.setattr(sys, "argv",
+                        _argv_operacional(lpth_db, lpth_cappi, tmp_path / "saida",
+                                          "--ultima-entrada", str(llst_ts[-1])))
+
+    assert no.CI_SAIDA_SEM_SERIE_VALIDA == no.main()
+    assert [] == llst_chamadas
+
+# -------------------------------------------------------------------------------------
+def test_main_operacional_ultima_entrada_nao_observada_retorna_2(tmp_path, monkeypatch):
+    llst_ts = [CI_T0_OPER + li * 600 for li in range(4)]
+    lpth_db = _make_catalog_operacional(tmp_path, llst_ts)
+    lpth_cappi = _make_cappi_nwc(tmp_path, "nwc400v2", "STI", 400, llst_ts)
+
+    _injeta_persistencia(monkeypatch, [])
+    monkeypatch.setattr(sys, "argv",
+                        _argv_operacional(lpth_db, lpth_cappi, tmp_path / "saida",
+                                          "--ultima-entrada", str(llst_ts[-1] + 1)))
+
+    assert no.CI_SAIDA_SEM_SERIE_VALIDA == no.main()
+
+# -------------------------------------------------------------------------------------
+def test_arg_parse_operacional_recusa_filtros_de_sequencia(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["oflMain.py", "-r", "STI", "-a", "400",
+                                      "--ultima-entrada", "10", "--target", "20"])
+    try:
+        no.arg_parse()
+        assert False, "deveria ter recusado"
+    except SystemExit as le_saida:
+        assert 2 == le_saida.code
+
+    assert "modo operacional" in capsys.readouterr().err
+
+# -------------------------------------------------------------------------------------
+def test_main_operacional_verifica_a_previsao_anterior(tmp_path, monkeypatch):
+    llst_ts = [CI_T0_OPER + li * 600 for li in range(5)]
+    lpth_db = _make_catalog_operacional(tmp_path, llst_ts)
+    lpth_cappi = _make_cappi_nwc(tmp_path, "nwc400v2", "STI", 400, llst_ts)
+    _injeta_persistencia(monkeypatch, [])
+
+    # passada anterior: série 0..3
+    lpth_anterior = tmp_path / "anterior"
+    monkeypatch.setattr(sys, "argv",
+                        _argv_operacional(lpth_db, lpth_cappi, lpth_anterior,
+                                          "--ultima-entrada", str(llst_ts[3])))
+    assert no.CI_SAIDA_OK == no.main()
+
+    # esta passada: série 1..4, verifica a anterior contra o volume 4
+    lpth_saida = tmp_path / "saida"
+    monkeypatch.setattr(sys, "argv",
+                        _argv_operacional(lpth_db, lpth_cappi, lpth_saida,
+                                          "--ultima-entrada", str(llst_ts[4]), "--verify",
+                                          "--previsao-anterior", str(lpth_anterior)))
+    assert no.CI_SAIDA_OK == no.main()
+
+    ldct_v = __import__("json").loads((lpth_saida / "verify.json").read_text())
+    assert 1 == ldct_v["lead"]
+    assert llst_ts[3] == ldct_v["referencia"]
+    assert llst_ts[4] == ldct_v["target"]
+    assert "operacional" == ldct_v["modo"]
+    # mesmas chaves do modo por sequência (lidas pelo tst_report.sh)
+    assert 1.0 == ldct_v["backends"]["opencv"]["limiares"]["36"]["csi"]
+    assert 1.0 == ldct_v["persistencia"]["limiares"]["36"]["csi"]
+
+# -------------------------------------------------------------------------------------
+def test_main_operacional_verify_sem_previsao_anterior_nao_falha(tmp_path, monkeypatch):
+    llst_ts = [CI_T0_OPER + li * 600 for li in range(4)]
+    lpth_db = _make_catalog_operacional(tmp_path, llst_ts)
+    lpth_cappi = _make_cappi_nwc(tmp_path, "nwc400v2", "STI", 400, llst_ts)
+    lpth_saida = tmp_path / "saida"
+    _injeta_persistencia(monkeypatch, [])
+
+    monkeypatch.setattr(sys, "argv",
+                        _argv_operacional(lpth_db, lpth_cappi, lpth_saida, "--operacional",
+                                          "--verify", "--previsao-anterior",
+                                          str(tmp_path / "nao_existe")))
+
+    assert no.CI_SAIDA_OK == no.main()
+    assert not (lpth_saida / "verify.json").exists()
 
 # < the end >----------------------------------------------------------------------------

@@ -10,23 +10,43 @@ três backends de optical flow (pysteps, rainymotion, opencv) rodando em
 paralelo, a partir de CAPPIs já prontos (catálogo SQLite + .npy, gerados
 pelo pipeline do 27.nowcast/04.dvl).
 
+dois modos de escolher as entradas:
+  - operacional (--operacional / --ultima-entrada): os 4 CAPPIs OBSERVADOS
+    mais recentes de cappi_products, com espaçamento conferido -- a previsão
+    parte do último volume observado. É o modo do ofl_run.sh;
+  - por sequência (padrão / --target): uma linha de sequences (4 entradas +
+    1 target observado), para reprocessar e verificar casos passados.
+
 fluxo de main():
-  1. busca a sequência (4 CAPPIs de entrada + 1 target) no catálogo;
+  1. busca a série de entrada (operacional) ou a sequência no catálogo;
   2. confere que os 4 .npy existem e os carrega (do mais antigo ao mais novo);
   3. busca a posição do radar e calcula o raio do mapa pela grade;
   4. grava <saida>/referencia.json (horário de referência, passo, ordem dos
      backends -- lido pelo oflMakGIF para o GIF montado) e roda cada backend
      disponível num processo próprio (multiprocessing): cada um grava
      <saida>/<backend>/<prefix>_NN.png e <prefix>.npy;
-  5. com --verify, compara a previsão com o target observado e grava
-     <saida>/verify.json.
+  5. com --verify, grava <saida>/verify.json: no modo por sequência, a
+     previsão contra o target observado; no modo operacional (sem target),
+     a previsão da passada ANTERIOR (--previsao-anterior) contra o volume
+     mais novo, que acabou de ser observado.
 
-código de saída: 0 se ao menos um backend concluiu; 1 caso contrário.
+código de saída: 0 se ao menos um backend concluiu; 2 se o modo operacional
+não achou uma série válida (buraco ou volumes faltando -- não é falha
+passageira); 1 nos demais erros.
 
 $ python oflMain.py --radar CGU --alcance 400 [--catalog catalog.db]
                     [--cappi-dir ./data/cappi] [--saida ./teste] [-p nowcast]
-                    [--preset nwc400v2] [--quality-max 0] [--target EPOCH]
-                    [--verify]
+                    [--preset nwc400v2]
+                    [--operacional [--ultima-entrada EPOCH]
+                                   [--previsao-anterior DIR]]
+                    [--quality-max 0] [--target EPOCH] [--verify]
+
+2026.nov  mlabru  modo operacional (--operacional/--ultima-entrada): entradas
+                  lidas de cappi_products (os 4 volumes observados mais
+                  recentes), sem o atraso de um volume das linhas de
+                  sequences; código de saída 2 para série inválida;
+                  verificação da previsão anterior (--previsao-anterior);
+                  referencia.json ganha "preset" e "modo".
 
 2026.out  mlabru  grava <saida>/referencia.json para o GIF montado
                   (backends lado a lado) do oflMakGIF.
@@ -72,6 +92,7 @@ $ python oflMain.py --radar CGU --alcance 400 [--catalog catalog.db]
 # python library
 import argparse
 import importlib
+import json
 import logging
 import multiprocessing as mp
 import os
@@ -110,8 +131,14 @@ MDCT_MODULOS_BACKEND = {
 # número de passos previstos por backend (6 x 10 min = 1 hora)
 CI_NUM_PASSOS_PREVISAO = 6
 
-# dados da execução para o GIF montado (lido pelo oflMakGIF)
+# dados da execução para o GIF montado (lido pelo oflMakGIF) e para a
+# verificação da passada seguinte (modo operacional)
 CS_ARQUIVO_REFERENCIA = "referencia.json"
+
+# códigos de saída (o ofl_common.sh trata o 2 como "nada a prever", não erro)
+CI_SAIDA_OK = 0
+CI_SAIDA_ERRO = 1
+CI_SAIDA_SEM_SERIE_VALIDA = 2
 
 # < logging >----------------------------------------------------------------------------
 
@@ -254,6 +281,16 @@ def arg_parse() -> argparse.Namespace:
                          help="diretório de saída dos plots")
     lparser.add_argument("--preset", type=str, default=None,
                          help="preset do CAPPI (ex: nwc250v2); se omitido, qualquer um")
+    lparser.add_argument("--operacional", action="store_true",
+                         help="entradas = os 4 CAPPIs observados mais recentes "
+                              "(cappi_products), em vez de uma linha de sequences")
+    lparser.add_argument("--ultima-entrada", type=int, default=None,
+                         help="(implica --operacional) epoch UTC do volume mais novo "
+                              "da série; se omitido, o mais recente do catálogo")
+    lparser.add_argument("--previsao-anterior", type=str, default=None,
+                         help="(modo operacional, com --verify) saída da passada "
+                              "anterior (referencia.json + <backend>/<prefix>.npy), "
+                              "verificada contra o volume mais novo")
     lparser.add_argument("--quality-max", type=int, default=None,
                          help="quality máximo da sequência "
                               "(0 = só observados, 1 = com interpolado)")
@@ -263,7 +300,16 @@ def arg_parse() -> argparse.Namespace:
                          help="verifica o nowcast contra o volume observado (target) "
                               "e grava verify.json")
 
-    return lparser.parse_args()
+    largs = lparser.parse_args()
+
+    if largs.ultima_entrada is not None:
+        largs.operacional = True
+
+    # filtros só da tabela sequences
+    if largs.operacional and (largs.target is not None or largs.quality_max is not None):
+        lparser.error("--target/--quality-max não se aplicam ao modo operacional")
+
+    return largs
 
 # < passos de main() >-------------------------------------------------------------------
 
@@ -287,6 +333,45 @@ def busca_sequencia(fconexao: sqlite3.Connection,
                     f"preset={fargs.preset} quality<={fargs.quality_max}.")
 
     return ldct_sequencia
+
+# -------------------------------------------------------------------------------------
+def busca_serie_operacional(fconexao: sqlite3.Connection,
+                            fargs: argparse.Namespace) -> typing.Optional[dict]:
+    """
+    passo 1 (modo operacional): os CAPPIs observados mais recentes do par,
+    com o espaçamento conferido.
+
+    :param fconexao: conexão com o catálogo
+    :param fargs: argumentos da linha de comando
+
+    :returns: a série (mesmas chaves de uma sequência, target = None), ou
+              None (já logado) se não houver série válida
+    """
+    ldct_serie = oc.busca_entradas_operacionais(fconexao, fargs.radar, fargs.alcance,
+                                                fs_preset=fargs.preset,
+                                                fi_ultima_entrada=fargs.ultima_entrada)
+    if ldct_serie is None:
+        M_LOG.warning(f"[!] nenhum CAPPI observado pronto para radar={fargs.radar} "
+                      f"alcance={fargs.alcance} preset={fargs.preset}.")
+        return None
+
+    llst_timestamps = oc.lista_timestamps_de_entrada(ldct_serie)
+
+    # --ultima-entrada pedida, mas esse volume não é observado/pronto
+    if fargs.ultima_entrada is not None and llst_timestamps[-1] != fargs.ultima_entrada:
+        M_LOG.warning(f"[!] volume {fargs.ultima_entrada} não é um CAPPI observado pronto "
+                      f"(radar={fargs.radar} alcance={fargs.alcance}).")
+        return None
+
+    ls_motivo = oc.verifica_espacamento(llst_timestamps)
+
+    if ls_motivo is not None:
+        M_LOG.warning(f"[!] série de entrada inválida para radar={fargs.radar} "
+                      f"alcance={fargs.alcance} (última entrada={llst_timestamps[-1]}): "
+                      f"{ls_motivo}.")
+        return None
+
+    return ldct_serie
 
 # -------------------------------------------------------------------------------------
 def _loga_cappi_ausente(fconexao: sqlite3.Connection, fargs: argparse.Namespace,
@@ -464,8 +549,14 @@ def grava_referencia(fargs: argparse.Namespace, fdct_sequencia: dict,
     """
     llst_backends = [lt_tarefa.nome_backend for lt_tarefa in flst_tarefas]
 
+    ls_modo = "sequencia"
+    if fargs.operacional:
+        ls_modo = "operacional"
+
     ldct_referencia = {"radar": fargs.radar,
                        "alcance": fargs.alcance,
+                       "preset": fdct_sequencia.get("preset"),
+                       "modo": ls_modo,
                        "referencia": fdct_sequencia["input_4"],
                        "target": fdct_sequencia["target"],
                        "timestep_min": fi_passo_minutos,
@@ -552,29 +643,160 @@ def verifica_contra_target(fargs: argparse.Namespace, fdct_sequencia: dict,
 
     return True
 
+# -------------------------------------------------------------------------------------
+def _le_referencia_anterior(fpth_diretorio: pathlib.Path) -> typing.Optional[dict]:
+    """
+    lê o referencia.json da passada anterior.
+
+    :returns: o dicionário, ou None (já logado) se ausente/ilegível
+    """
+    lpth_json = fpth_diretorio / CS_ARQUIVO_REFERENCIA
+
+    if not lpth_json.is_file():
+        M_LOG.info(f"[=] verificação: sem previsão anterior ({lpth_json}).")
+        return None
+
+    try:
+        return json.loads(lpth_json.read_text())
+
+    except (OSError, ValueError) as le_erro:
+        M_LOG.warning(f"[!] verificação: {lpth_json} ilegível: {le_erro}")
+        return None
+
+# -------------------------------------------------------------------------------------
+def _calcula_passo_da_previsao_anterior(fdct_referencia: dict,
+                                        fi_observado: int) -> typing.Optional[int]:
+    """
+    qual passo da previsão anterior cai no horário do volume observado
+    agora. O horário tem de bater com o de um passo (± a tolerância do
+    espaçamento) e caber no horizonte da previsão.
+
+    :param fdct_referencia: referencia.json da passada anterior
+    :param fi_observado: epoch UTC do volume observado mais novo
+
+    :returns: o passo (1..num_passos), ou None (já logado) se não há passo
+              comparável
+    """
+    li_referencia = int(fdct_referencia["referencia"])
+    li_passo_segundos = int(fdct_referencia["timestep_min"]) * 60
+
+    if fi_observado <= li_referencia:
+        M_LOG.info("[=] verificação: o volume mais novo não é posterior à previsão anterior.")
+        return None
+
+    li_passo = ov.calcula_passo_do_target(li_referencia, fi_observado,
+                                          int(fdct_referencia["timestep_min"]))
+
+    li_diferenca = abs(fi_observado - (li_referencia + li_passo * li_passo_segundos))
+
+    if li_diferenca > oc.CI_TOLERANCIA_PASSO_SEGUNDOS:
+        M_LOG.info(f"[=] verificação: volume {fi_observado} não coincide com nenhum passo "
+                   f"da previsão anterior (diferença de {li_diferenca} s).")
+        return None
+
+    if li_passo > int(fdct_referencia["num_passos"]):
+        M_LOG.info(f"[=] verificação: previsão anterior não chega ao passo {li_passo}.")
+        return None
+
+    return li_passo
+
+# -------------------------------------------------------------------------------------
+def verifica_previsao_anterior(fargs: argparse.Namespace, fdct_serie: dict,
+                               fnp_observado_dbz: np.ndarray) -> bool:
+    """
+    passo 5 (--verify, modo operacional): não há target -- o volume seguinte
+    ainda não existe. Verifica então a previsão da passada ANTERIOR
+    (--previsao-anterior) contra o volume mais novo desta série, que é
+    observado. A persistência é o CAPPI do horário de referência da
+    previsão anterior. Grava <saida>/verify.json, com as mesmas chaves do
+    modo por sequência. Falha aqui nunca derruba o nowcast.
+
+    :param fargs: argumentos da linha de comando
+    :param fdct_serie: a série desta passada
+    :param fnp_observado_dbz: o CAPPI mais novo da série (observado)
+
+    :returns: True se a verificação foi gravada
+    """
+    if fargs.previsao_anterior is None:
+        M_LOG.info("[=] verificação: modo operacional sem --previsao-anterior.")
+        return False
+
+    lpth_anterior = pathlib.Path(fargs.previsao_anterior)
+
+    ldct_referencia = _le_referencia_anterior(lpth_anterior)
+    if ldct_referencia is None:
+        return False
+
+    li_observado = fdct_serie["input_4"]
+
+    li_passo = _calcula_passo_da_previsao_anterior(ldct_referencia, li_observado)
+    if li_passo is None:
+        return False
+
+    # persistência: o volume em que a previsão anterior se baseou
+    ls_preset = ldct_referencia.get("preset") or fdct_serie.get("preset")
+    lpth_persistencia = oc.monta_caminho_cappi(fargs.cappi_dir, fargs.radar, fargs.alcance,
+                                               int(ldct_referencia["referencia"]), ls_preset)
+    if not lpth_persistencia.exists():
+        M_LOG.warning(f"[!] verificação: CAPPI da referência anterior ausente "
+                      f"({lpth_persistencia.name}).")
+        return False
+
+    ldct_previsoes = _carrega_previsoes_gravadas(str(lpth_anterior), fargs.prefix,
+                                                 ldct_referencia["backends"])
+
+    ldct_resultado = ov.verifica_previsoes(ldct_previsoes, oc.carrega_cappi(lpth_persistencia),
+                                           fnp_observado_dbz, li_passo)
+
+    # dados da execução, para identificar a linha no histórico (.jsonl)
+    ldct_resultado.update({"radar": fargs.radar,
+                           "alcance": fargs.alcance,
+                           "preset": ls_preset,
+                           "quality": 0,
+                           "modo": "operacional",
+                           "referencia": int(ldct_referencia["referencia"]),
+                           "target": li_observado,
+                           "timestep_min": int(ldct_referencia["timestep_min"])})
+
+    ov.grava_json(ldct_resultado, pathlib.Path(fargs.saida) / "verify.json")
+
+    for ls_linha in ov.formata_resumo(ldct_resultado):
+        M_LOG.info(f"[=] {ls_linha}")
+
+    return True
+
 # < main >-------------------------------------------------------------------------------
 
 def main() -> int:
     """
     gera o nowcast de um par radar/alcance (ver o fluxo no topo do módulo).
 
-    :returns: 0 se ao menos um backend concluiu, 1 caso contrário
+    :returns: CI_SAIDA_OK se ao menos um backend concluiu,
+              CI_SAIDA_SEM_SERIE_VALIDA se o modo operacional não achou
+              série válida, CI_SAIDA_ERRO nos demais casos
     """
     largs = arg_parse()
 
     lconexao = oc.abre_catalogo_somente_leitura(largs.catalog)
 
-    # 1. sequência
-    ldct_sequencia = busca_sequencia(lconexao, largs)
+    # 1. série de entrada (operacional) ou sequência
+    if largs.operacional:
+        ldct_sequencia = busca_serie_operacional(lconexao, largs)
 
-    if ldct_sequencia is None:
-        return 1
+        if ldct_sequencia is None:
+            return CI_SAIDA_SEM_SERIE_VALIDA
+
+    else:
+        ldct_sequencia = busca_sequencia(lconexao, largs)
+
+        if ldct_sequencia is None:
+            return CI_SAIDA_ERRO
 
     # 2. CAPPIs de entrada
     llst_caminhos = resolve_caminhos_cappi(lconexao, largs, ldct_sequencia)
 
     if llst_caminhos is None:
-        return 1
+        return CI_SAIDA_ERRO
 
     lnp_pilha_dbz = oc.carrega_pilha_cappi(llst_caminhos)
 
@@ -582,13 +804,13 @@ def main() -> int:
     lt_radar = monta_geometria_radar(lconexao, largs.radar, lnp_pilha_dbz.shape)
 
     if lt_radar is None:
-        return 1
+        return CI_SAIDA_ERRO
 
     # 4. backends
     if not MLST_BACKENDS_DISPONIVEIS:
         M_LOG.error("[x] nenhum backend de optical flow disponível "
                     "(opencv/pysteps/rainymotion todos ausentes).")
-        return 1
+        return CI_SAIDA_ERRO
 
     li_passo_minutos = calcula_passo_minutos(oc.lista_timestamps_de_entrada(ldct_sequencia))
 
@@ -599,16 +821,19 @@ def main() -> int:
     llst_backends_ok = registra_resultados(llst_resultados)
 
     # 5. verificação
-    if largs.verify:
+    if largs.verify and largs.operacional:
+        verifica_previsao_anterior(largs, ldct_sequencia, lnp_pilha_dbz[-1])
+
+    elif largs.verify:
         verifica_contra_target(largs, ldct_sequencia, lnp_pilha_dbz[-1], li_passo_minutos,
                                llst_backends_ok)
 
     M_LOG.info("[✓] processamento concluído.\n")
 
     if not llst_backends_ok:
-        return 1
+        return CI_SAIDA_ERRO
 
-    return 0
+    return CI_SAIDA_OK
 
 # -------------------------------------------------------------------------------------
 # this is the bootstrap process

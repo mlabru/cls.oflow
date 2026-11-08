@@ -10,16 +10,29 @@
 #
 # fluxo de um par radar/alcance (processa_par):
 #
-#   lock do par -> target mais recente no catálogo -> é novo? é recente?
-#     -> executa_optical_flow (oflMain.py: PNGs + .npy em data/temp/<R>_<A>/)
+#   lock do par -> último volume observado (cappi_products) -> é novo? é
+#   recente?
+#     -> executa_optical_flow (oflMain.py --ultima-entrada: PNGs + .npy em
+#        data/temp/<R>_<A>/)
+#     -> [OFL_VERIFY] guarda a previsão em data/state/prev_<R>_<A>/
 #     -> gera_gifs (rotaciona now->prv, oflMakGIF.py, "sem previsão" onde faltar)
-#     -> grava o marcador last_target_<R>_<A> (só se deu certo)
+#     -> grava o marcador last_input_<R>_<A> (se deu certo ou se a série
+#        é inválida)
 #
 # CUIDADO com "set -e" (ligado pelo ofl_run.sh): processa_par roda em
 # background e o ofl_run.sh espera por ele com "wait -n". Se processa_par
 # terminar com código != 0, o "wait -n" falha e o set -e ABORTA a varredura
 # inteira. Por isso todo caminho normal ("nada a fazer" incluído) termina
 # com "return 0".
+#
+# 2026.nov  mlabru  modo operacional: pares e última entrada lidos de
+#                   cappi_products (volumes observados prontos), oflMain.py
+#                   com --ultima-entrada (a previsão parte do último volume
+#                   observado, não do penúltimo); marcador last_input_<R>_<A>
+#                   (era last_target_); código 2 do oflMain.py (série
+#                   inválida) avança o marcador sem erro; com OFL_VERIFY, a
+#                   previsão é guardada em data/state/prev_<R>_<A>/ e
+#                   verificada na passada seguinte
 #
 # 2026.nov  mlabru  executa_optical_flow passa --target ao oflMain.py (o
 #                   marcador grava exatamente o target processado); sem
@@ -158,19 +171,28 @@ ativa_virtualenv()
 # /dev/null: um catálogo ausente não pode parecer "nenhum par".
 
 # -------------------------------------------------------------------------------------
-# escreve os pares com ao menos uma sequência, um por linha: "<radar> <alcance>"
-# retorna != 0 se a consulta falhar
+# filtro SQL dos CAPPIs que podem ser entrada do nowcast operacional: só
+# volumes observados (não interpolados) já prontos (status 2 = DONE no
+# 27.nowcast/04.dvl/apps/work/nwc_database.py). Mesmo critério de
+# ofl_catalog.busca_entradas_operacionais.
+#
+OFL_SQL_CAPPI_OBSERVADO="origin='observed' AND status=2"
+
+# -------------------------------------------------------------------------------------
+# escreve os pares com ao menos um CAPPI observado pronto, um por linha:
+# "<radar> <alcance>". Retorna != 0 se a consulta falhar
 #
 lista_pares_catalogados()
 {
     sqlite3 -readonly -cmd ".timeout ${OFL_DB_TIMEOUT_MS}" -separator ' ' "${OFL_CATALOG_DB}" \
-        "SELECT DISTINCT radar, alcance FROM sequences" 2>> "${OFL_LOG_ERR}"
+        "SELECT DISTINCT radar, alcance FROM cappi_products WHERE ${OFL_SQL_CAPPI_OBSERVADO}" \
+        2>> "${OFL_LOG_ERR}"
 
 } # lista_pares_catalogados
 
 # -------------------------------------------------------------------------------------
 # confere, antes da varredura, que o catálogo existe, não está vazio e tem as
-# tabelas sequences e radar_sites. Loga o motivo e retorna 1 se não.
+# tabelas cappi_products e radar_sites. Loga o motivo e retorna 1 se não.
 #
 valida_catalogo()
 {
@@ -182,11 +204,11 @@ valida_catalogo()
 
     local li_num_tabelas
     li_num_tabelas=$(sqlite3 -readonly -cmd ".timeout ${OFL_DB_TIMEOUT_MS}" "${OFL_CATALOG_DB}" \
-        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('sequences', 'radar_sites')" \
+        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('cappi_products', 'radar_sites')" \
         2>> "${OFL_LOG_ERR}") || li_num_tabelas=""
 
     if [ "2" != "${li_num_tabelas}" ]; then
-        log "[error]: catálogo ilegível ou sem as tabelas sequences/radar_sites: ${OFL_CATALOG_DB}."
+        log "[error]: catálogo ilegível ou sem as tabelas cappi_products/radar_sites: ${OFL_CATALOG_DB}."
         return 1
     fi
 
@@ -195,11 +217,12 @@ valida_catalogo()
 } # valida_catalogo
 
 # -------------------------------------------------------------------------------------
-# escreve o maior "target" (epoch UTC) do par; vazio se não houver sequência
+# escreve o timestamp (epoch UTC) do CAPPI observado pronto mais recente do
+# par -- a última entrada do nowcast operacional; vazio se não houver
 #
-# uso: busca_target_mais_recente <radar> <alcance>
+# uso: busca_ultima_entrada <radar> <alcance>
 #
-busca_target_mais_recente()
+busca_ultima_entrada()
 {
     local ls_radar="$1" li_alcance="$2"
 
@@ -208,33 +231,34 @@ busca_target_mais_recente()
     local ls_radar_escapado="${ls_radar//\'/\'\'}"
 
     sqlite3 -readonly -cmd ".timeout ${OFL_DB_TIMEOUT_MS}" "${OFL_CATALOG_DB}" \
-        "SELECT MAX(target) FROM sequences WHERE radar='${ls_radar_escapado}' AND alcance=${li_alcance}" \
+        "SELECT MAX(timestamp) FROM cappi_products WHERE radar='${ls_radar_escapado}' AND alcance=${li_alcance} AND ${OFL_SQL_CAPPI_OBSERVADO}" \
         2>> "${OFL_LOG_ERR}"
 
-} # busca_target_mais_recente
+} # busca_ultima_entrada
 
-# < marcador do último target processado >---------------------------------------------
+# < marcador da última entrada processada >---------------------------------------------
 #
-# data/state/last_target_<R>_<A> guarda o último target processado com
-# sucesso -- é o que evita refazer o mesmo nowcast a cada passada do cron.
+# data/state/last_input_<R>_<A> guarda a última entrada (volume observado)
+# já processada -- é o que evita refazer o mesmo nowcast a cada passada do
+# cron. (Até 2026.out era last_target_<R>_<A>, com o target da sequência.)
 
 # -------------------------------------------------------------------------------------
 # uso: caminho_marcador <prefixo>
 #
 caminho_marcador()
 {
-    echo "${OFL_STATE}/last_target_$1"
+    echo "${OFL_STATE}/last_input_$1"
 
 } # caminho_marcador
 
 # -------------------------------------------------------------------------------------
-# retorna 0 (verdadeiro) se o target ainda não foi processado
+# retorna 0 (verdadeiro) se a entrada ainda não foi processada
 #
-# uso: tem_target_novo <prefixo> <target>
+# uso: tem_entrada_nova <prefixo> <última entrada>
 #
-tem_target_novo()
+tem_entrada_nova()
 {
-    local ls_prefixo="$1" ls_target="$2"
+    local ls_prefixo="$1" ls_entrada="$2"
     local ls_marcador
     ls_marcador=$(caminho_marcador "${ls_prefixo}")
 
@@ -243,60 +267,60 @@ tem_target_novo()
         return 0
     fi
 
-    [ "${ls_target}" != "$(cat "${ls_marcador}")" ]
+    [ "${ls_entrada}" != "$(cat "${ls_marcador}")" ]
 
-} # tem_target_novo
+} # tem_entrada_nova
 
 # -------------------------------------------------------------------------------------
-# uso: grava_ultimo_target <prefixo> <target>
+# uso: grava_ultima_entrada <prefixo> <última entrada>
 #
-grava_ultimo_target()
+grava_ultima_entrada()
 {
     echo "$2" > "$(caminho_marcador "$1")"
 
-} # grava_ultimo_target
+} # grava_ultima_entrada
 
 # -------------------------------------------------------------------------------------
-# retorna 0 (verdadeiro) se o target é mais velho que OFL_AGE_MAX_SECS
-# (0 = sem limite: nunca é velho demais)
+# retorna 0 (verdadeiro) se a entrada é mais velha que OFL_AGE_MAX_SECS
+# (0 = sem limite: nunca é velha demais)
 #
-# uso: target_muito_antigo <target>
+# uso: entrada_muito_antiga <última entrada>
 #
-target_muito_antigo()
+entrada_muito_antiga()
 {
-    local li_target="$1"
+    local li_entrada="$1"
 
     if (( 0 == OFL_AGE_MAX_SECS )); then
         return 1
     fi
 
-    local li_idade=$(( $(date +%s) - li_target ))
+    local li_idade=$(( $(date +%s) - li_entrada ))
 
     (( li_idade > OFL_AGE_MAX_SECS ))
 
-} # target_muito_antigo
+} # entrada_muito_antiga
 
 # -------------------------------------------------------------------------------------
-# explica no log por que uma sequência velha foi ignorada: o target em UTC
-# e a idade comparada ao limite, ex.:
-#   sequência muito antiga para CGU_250 (target=... = 2026-06-15 17:00:00 UTC,
-#   idade 19h25min > limite 2h00min).
+# explica no log por que um par com dado velho foi ignorado: a última
+# entrada em UTC e a idade comparada ao limite, ex.:
+#   última entrada muito antiga para CGU_250 (entrada=... = 2026-06-15
+#   17:00:00 UTC, idade 19h25min > limite 2h00min).
 #
-# uso: loga_target_muito_antigo <prefixo> <target>
+# uso: loga_entrada_muito_antiga <prefixo> <última entrada>
 #
-loga_target_muito_antigo()
+loga_entrada_muito_antiga()
 {
-    local ls_prefixo="$1" li_target="$2"
+    local ls_prefixo="$1" li_entrada="$2"
 
-    local li_idade=$(( $(date +%s) - li_target ))
+    local li_idade=$(( $(date +%s) - li_entrada ))
     local ls_data_utc
-    ls_data_utc=$(date -u -d "@${li_target}" '+%Y-%m-%d %H:%M:%S')
+    ls_data_utc=$(date -u -d "@${li_entrada}" '+%Y-%m-%d %H:%M:%S')
 
-    log "[warn]: sequência muito antiga para ${ls_prefixo} (target=${li_target}" \
+    log "[warn]: última entrada muito antiga para ${ls_prefixo} (entrada=${li_entrada}" \
         "= ${ls_data_utc} UTC," \
         "idade $(formata_duracao "${li_idade}") > limite $(formata_duracao "${OFL_AGE_MAX_SECS}"))."
 
-} # loga_target_muito_antigo
+} # loga_entrada_muito_antiga
 
 # < optical flow (oflMain.py) >--------------------------------------------------------
 
@@ -311,6 +335,12 @@ loga_falha_do_oflmain()
     local ls_prefixo="$1" li_codigo_saida="$2"
 
     if (( 0 == li_codigo_saida )); then
+        return 0
+    fi
+
+    # série de entrada inválida (buraco/volumes faltando): não é erro
+    if (( OFL_SAIDA_SEM_SERIE_VALIDA == li_codigo_saida )); then
+        log "[warn]: sem série de entrada válida para ${ls_prefixo}; ver ${OFL_LOG_ERR}."
         return 0
     fi
 
@@ -347,20 +377,64 @@ acumula_verificacao()
 } # acumula_verificacao
 
 # -------------------------------------------------------------------------------------
-# roda o oflMain.py para o par. Saída em data/temp/<prefixo>/<backend>/.
-# retorna o código de saída do oflMain.py (0 = ao menos um backend concluiu)
+# guarda a previsão desta passada (referencia.json + <backend>/<prefixo>.npy)
+# em data/state/prev_<prefixo>/, para a passada seguinte verificá-la contra
+# o volume que então já terá sido observado (--previsao-anterior). Só com
+# OFL_VERIFY=true. Troca atômica: monta num temporário e renomeia.
 #
-# o target é passado explicitamente (--target): o oflMain.py processa
-# EXATAMENTE a sequência cujo target vai para o marcador. Sem isso, uma
-# sequência catalogada entre a consulta do shell e a do Python era
-# processada com o marcador do target anterior (e reprocessada na passada
-# seguinte).
+# uso: guarda_previsao_para_verificacao <prefixo>
 #
-# uso: executa_optical_flow <radar> <alcance> <prefixo> <target>
+guarda_previsao_para_verificacao()
+{
+    local ls_prefixo="$1"
+    local ls_origem="${OFL_TEMP}/${ls_prefixo}"
+    local ls_destino="${OFL_STATE}/prev_${ls_prefixo}"
+    local ls_temporario="${OFL_STATE}/.prev_${ls_prefixo}.tmp"
+
+    if [ ! -f "${ls_origem}/referencia.json" ]; then
+        return 0
+    fi
+
+    rm -rf "${ls_temporario}"
+    mkdir -p "${ls_temporario}"
+    cp "${ls_origem}/referencia.json" "${ls_temporario}/"
+
+    local ls_npy ls_backend
+    for ls_npy in "${ls_origem}"/*/"${ls_prefixo}.npy"; do
+        if [ ! -f "${ls_npy}" ]; then
+            continue
+        fi
+
+        ls_backend=$(basename "$(dirname "${ls_npy}")")
+        mkdir -p "${ls_temporario}/${ls_backend}"
+        cp "${ls_npy}" "${ls_temporario}/${ls_backend}/"
+    done
+
+    rm -rf "${ls_destino}"
+    mv "${ls_temporario}" "${ls_destino}"
+
+} # guarda_previsao_para_verificacao
+
+# -------------------------------------------------------------------------------------
+# roda o oflMain.py para o par, no modo operacional: entradas = os 4 volumes
+# observados que terminam em <última entrada>. Saída em
+# data/temp/<prefixo>/<backend>/.
+#
+# a última entrada é passada explicitamente (--ultima-entrada): o
+# oflMain.py processa EXATAMENTE a série cuja entrada vai para o marcador,
+# mesmo que o 27.nowcast catalogue um volume novo no meio do caminho.
+#
+# com OFL_VERIFY=true, verifica a previsão da passada anterior
+# (data/state/prev_<prefixo>/) contra o volume mais novo.
+#
+# retorna o código de saída do oflMain.py: 0 = ao menos um backend
+# concluiu; OFL_SAIDA_SEM_SERIE_VALIDA = série com buraco; outro = erro
+#
+# uso: executa_optical_flow <radar> <alcance> <prefixo> <última entrada>
 #
 executa_optical_flow()
 {
-    local ls_radar="$1" li_alcance="$2" ls_prefixo="$3" ls_target="$4"
+    local ls_radar="$1" li_alcance="$2" ls_prefixo="$3" ls_entrada="$4"
     local ls_diretorio_temporario="${OFL_TEMP}/${ls_prefixo}"
 
     log "[info]: calculando optical flow para ${ls_prefixo}..."
@@ -368,16 +442,15 @@ executa_optical_flow()
     mkdir -p "${ls_diretorio_temporario}"
     muda_para_diretorio "${OFL_PATH}"
 
-    # --verify só se OFL_VERIFY=true (array vazio = nenhum argumento extra)
     local larr_opcao_verify=()
     if [ "${OFL_VERIFY}" = true ]; then
-        larr_opcao_verify=(--verify)
+        larr_opcao_verify=(--verify --previsao-anterior "${OFL_STATE}/prev_${ls_prefixo}")
     fi
 
     local li_codigo_saida=0
     PYTHONPATH="${OFL_LIB_DIR}/apps" timeout "${OFL_TIMEOUT_SECS}" \
         python3 "${OFL_LIB_DIR}/apps/oflMain.py" \
-        -r "${ls_radar}" -a "${li_alcance}" --target "${ls_target}" \
+        -r "${ls_radar}" -a "${li_alcance}" --ultima-entrada "${ls_entrada}" \
         --catalog "${OFL_CATALOG_DB}" --cappi-dir "${OFL_CAPPI_DIR}" \
         -p "${ls_prefixo}" -s "${ls_diretorio_temporario}" "${larr_opcao_verify[@]}" \
         >> "${OFL_LOG_APP}" 2>> "${OFL_LOG_ERR}" || li_codigo_saida=$?
@@ -586,35 +659,49 @@ processa_par_com_lock()
 {
     local ls_radar="$1" li_alcance="$2" ls_prefixo="$3"
 
-    local ls_target
-    ls_target=$(busca_target_mais_recente "${ls_radar}" "${li_alcance}")
+    local ls_entrada
+    ls_entrada=$(busca_ultima_entrada "${ls_radar}" "${li_alcance}")
 
-    if [ -z "${ls_target}" ]; then
-        log "[info]: nenhuma sequência catalogada para ${ls_prefixo}."
+    if [ -z "${ls_entrada}" ]; then
+        log "[info]: nenhum CAPPI observado catalogado para ${ls_prefixo}."
         return 0
     fi
 
-    if ! tem_target_novo "${ls_prefixo}" "${ls_target}"; then
-        log "[info]: sem sequência nova para ${ls_prefixo} (target=${ls_target})."
+    if ! tem_entrada_nova "${ls_prefixo}" "${ls_entrada}"; then
+        log "[info]: sem volume novo para ${ls_prefixo} (última entrada=${ls_entrada})."
         return 0
     fi
 
-    if target_muito_antigo "${ls_target}"; then
-        loga_target_muito_antigo "${ls_prefixo}" "${ls_target}"
+    if entrada_muito_antiga "${ls_entrada}"; then
+        loga_entrada_muito_antiga "${ls_prefixo}" "${ls_entrada}"
         return 0
     fi
 
-    local li_falhou=0
-    if ! executa_optical_flow "${ls_radar}" "${li_alcance}" "${ls_prefixo}" "${ls_target}"; then
-        li_falhou=1
+    local li_codigo_saida=0
+    executa_optical_flow "${ls_radar}" "${li_alcance}" "${ls_prefixo}" "${ls_entrada}" || \
+        li_codigo_saida=$?
+
+    local li_falhou=1
+    if (( 0 == li_codigo_saida )); then
+        li_falhou=0
+    fi
+
+    if (( 0 == li_falhou )) && [ "${OFL_VERIFY}" = true ]; then
+        guarda_previsao_para_verificacao "${ls_prefixo}"
     fi
 
     gera_gifs "${ls_prefixo}" "${li_falhou}"
 
-    # o marcador só avança se deu certo: uma falha passageira (ex.: .npy
+    # série inválida: o diretório temporário não tem nada a inspecionar
+    if (( OFL_SAIDA_SEM_SERIE_VALIDA == li_codigo_saida )); then
+        remove_diretorio_temporario "${ls_prefixo}"
+    fi
+
+    # o marcador avança se deu certo ou se a série é inválida (definitivo:
+    # esse volume nunca terá série válida). Uma falha passageira (ex.: .npy
     # ainda sendo gravado) é tentada de novo na próxima passada
-    if (( 0 == li_falhou )); then
-        grava_ultimo_target "${ls_prefixo}" "${ls_target}"
+    if (( 0 == li_codigo_saida || OFL_SAIDA_SEM_SERIE_VALIDA == li_codigo_saida )); then
+        grava_ultima_entrada "${ls_prefixo}" "${ls_entrada}"
     fi
 
     log "[info]: processamento de ${ls_prefixo} concluído."
@@ -624,8 +711,8 @@ processa_par_com_lock()
 } # processa_par_com_lock
 
 # -------------------------------------------------------------------------------------
-# gera o nowcast e os GIFs de um par radar/alcance, se houver sequência
-# nova e recente. Um lock por par (descritor 300) garante que dois
+# gera o nowcast e os GIFs de um par radar/alcance, se houver volume
+# observado novo e recente. Um lock por par (descritor 300) garante que dois
 # processos nunca trabalhem no mesmo par ao mesmo tempo.
 #
 # uso: processa_par <radar> <alcance>

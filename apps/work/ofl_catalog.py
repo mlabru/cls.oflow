@@ -11,11 +11,19 @@ no catálogo e nunca importa código do 27.nowcast: só compartilha o *schema*
 das tabelas e a convenção de nomes dos arquivos.
 
 tabelas usadas:
+  - cappi_products: CAPPIs prontos por volume; o modo operacional lê daqui
+                    os 4 volumes OBSERVADOS mais recentes (status DONE);
   - sequences:      4 entradas (input_1..input_4, do mais antigo para o
                     mais novo) + 1 target observado, por radar/alcance;
   - radar_sites:    latitude/longitude/altitude de cada radar;
-  - cappi_products: (opcional) onde o 27.nowcast gravou cada CAPPI -- só para
-                    diagnóstico.
+    (cappi_products.cappi_path é usado só para diagnóstico: o caminho do
+    .npy é sempre montado a partir de --cappi-dir.)
+
+2026.nov  mlabru  modo operacional: busca_entradas_operacionais() lê os 4
+                  CAPPIs observados mais recentes de cappi_products (sem
+                  esperar a tabela sequences, que só tem a sequência quando
+                  já existe o volume seguinte, o target) e
+                  verifica_espacamento() recusa séries com buraco.
 
 2026.out  mlabru  nomes descritivos; uma única consulta de sequências
                   (_consulta_sequencias) para listar e buscar a mais recente;
@@ -57,6 +65,18 @@ CF_KM_POR_PIXEL = 1.0
 
 # número de CAPPIs de entrada de cada sequência (colunas input_1..input_4)
 CI_NUM_ENTRADAS = 4
+
+# contrato de cappi_products (27.nowcast/04.dvl/apps/work/nwc_database.py):
+# só produtos prontos (status DONE) de volumes observados (não
+# interpolados) entram no modo operacional
+CI_STATUS_PRONTO = 2
+CS_ORIGEM_OBSERVADA = "observed"
+
+# espaçamento esperado entre volumes consecutivos de entrada (o radar varia
+# entre ~586 e ~622 s) e a folga aceita. Fora disso há um buraco na série
+# (volume perdido) e o movimento estimado não seria confiável.
+CI_PASSO_NOMINAL_SEGUNDOS = 600
+CI_TOLERANCIA_PASSO_SEGUNDOS = 180
 
 # espera máxima (s) por um lock do 27.nowcast (que escreve no catálogo
 # enquanto lemos) antes de falhar com "database is locked" -- mesmo valor
@@ -254,16 +274,146 @@ def lista_timestamps_de_entrada(fdct_sequencia: dict) -> list:
     as colunas input_1..input_4 já estão em ordem cronológica (do mais
     antigo para o mais novo) -- não inverter.
 
-    :param fdct_sequencia: uma linha da tabela sequences
+    :param fdct_sequencia: uma linha da tabela sequences, ou uma série de
+                           busca_entradas_operacionais (que pode ter menos
+                           entradas: as ausentes são puladas)
 
-    :returns: lista com CI_NUM_ENTRADAS timestamps
+    :returns: lista com até CI_NUM_ENTRADAS timestamps
     """
     llst_timestamps = []
 
     for li_numero_entrada in range(1, CI_NUM_ENTRADAS + 1):
-        llst_timestamps.append(fdct_sequencia[f"input_{li_numero_entrada}"])
+        ls_coluna = f"input_{li_numero_entrada}"
+
+        if ls_coluna not in fdct_sequencia:
+            continue
+
+        llst_timestamps.append(fdct_sequencia[ls_coluna])
 
     return llst_timestamps
+
+# < modo operacional (cappi_products) >--------------------------------------------------
+
+def _busca_preset_mais_recente(fconexao: sqlite3.Connection, fs_radar: str, fi_alcance: int,
+                               fi_ultima_entrada: typing.Optional[int]) -> typing.Optional[str]:
+    """
+    preset do CAPPI observado mais recente do par (até fi_ultima_entrada).
+
+    :returns: o preset, ou None se o par não tem CAPPI observado pronto
+    """
+    ls_sql = """SELECT preset
+                FROM   cappi_products
+                WHERE  radar = ? AND alcance = ? AND origin = ? AND status = ?
+                AND    timestamp <= ?
+                ORDER BY timestamp DESC
+                LIMIT 1"""
+
+    li_limite = fi_ultima_entrada
+    if li_limite is None:
+        li_limite = 2 ** 62
+
+    lrow = fconexao.execute(ls_sql, (fs_radar, fi_alcance, CS_ORIGEM_OBSERVADA,
+                                     CI_STATUS_PRONTO, li_limite)).fetchone()
+    if lrow is None:
+        return None
+
+    return lrow["preset"]
+
+# -------------------------------------------------------------------------------------
+def busca_entradas_operacionais(fconexao: sqlite3.Connection, fs_radar: str, fi_alcance: int,
+                                fs_preset: typing.Optional[str]=None,
+                                fi_ultima_entrada: typing.Optional[int]=None
+                                ) -> typing.Optional[dict]:
+    """
+    busca os CI_NUM_ENTRADAS CAPPIs OBSERVADOS e prontos mais recentes do par
+    (modo operacional). O mais novo é o último volume observado -- a
+    previsão parte dele, e não do penúltimo, como numa linha de sequences.
+
+    o resultado tem as mesmas chaves que oflMain usa de uma sequência
+    (input_1..input_4, preset, quality, target), com target = None: no modo
+    operacional o volume seguinte ainda não existe.
+
+    :param fconexao: conexão com o catálogo
+    :param fs_radar: código do radar
+    :param fi_alcance: alcance em km
+    :param fs_preset: só este preset; None = o preset do volume mais recente
+    :param fi_ultima_entrada: o volume mais novo da série (epoch UTC); None =
+                              o mais recente do catálogo
+
+    :returns: dicionário da série (pode ter menos de CI_NUM_ENTRADAS
+              entradas -- input_1 é sempre o mais antigo; confira com
+              verifica_espacamento), ou None se o par
+              não tem nenhum CAPPI observado pronto
+    """
+    ls_preset = fs_preset
+    if ls_preset is None:
+        ls_preset = _busca_preset_mais_recente(fconexao, fs_radar, fi_alcance,
+                                               fi_ultima_entrada)
+    if ls_preset is None:
+        return None
+
+    ls_sql = """SELECT timestamp
+                FROM   cappi_products
+                WHERE  radar = ? AND alcance = ? AND preset = ?
+                AND    origin = ? AND status = ?"""
+    llst_parametros = [fs_radar, fi_alcance, ls_preset, CS_ORIGEM_OBSERVADA, CI_STATUS_PRONTO]
+
+    if fi_ultima_entrada is not None:
+        ls_sql += " AND timestamp <= ?"
+        llst_parametros.append(fi_ultima_entrada)
+
+    ls_sql += " ORDER BY timestamp DESC LIMIT ?"
+    llst_parametros.append(CI_NUM_ENTRADAS)
+
+    llst_linhas = fconexao.execute(ls_sql, llst_parametros).fetchall()
+
+    if not llst_linhas:
+        return None
+
+    # do mais antigo para o mais novo, como input_1..input_4 de sequences
+    llst_timestamps = []
+    for lrow in reversed(llst_linhas):
+        llst_timestamps.append(lrow["timestamp"])
+
+    ldct_serie = {"radar": fs_radar, "alcance": fi_alcance, "preset": ls_preset,
+                  "quality": 0, "target": None}
+
+    for li_indice, li_timestamp in enumerate(llst_timestamps, start=1):
+        ldct_serie[f"input_{li_indice}"] = li_timestamp
+
+    return ldct_serie
+
+# -------------------------------------------------------------------------------------
+def verifica_espacamento(flst_timestamps: list,
+                         fi_passo_nominal: int=CI_PASSO_NOMINAL_SEGUNDOS,
+                         fi_tolerancia: int=CI_TOLERANCIA_PASSO_SEGUNDOS
+                         ) -> typing.Optional[str]:
+    """
+    confere que a série tem CI_NUM_ENTRADAS volumes, separados pelo passo
+    nominal (± tolerância). Um buraco (volume perdido ou só interpolado)
+    invalida a série: o movimento seria estimado sobre um intervalo errado.
+
+    :param flst_timestamps: epoch UTC, do mais antigo para o mais novo
+    :param fi_passo_nominal: intervalo esperado (s)
+    :param fi_tolerancia: folga aceita (s)
+
+    :returns: None se a série é válida; senão o motivo, em texto
+    """
+    if len(flst_timestamps) < CI_NUM_ENTRADAS:
+        return (f"só {len(flst_timestamps)} volume(s) observado(s), "
+                f"são necessários {CI_NUM_ENTRADAS}")
+
+    li_minimo = fi_passo_nominal - fi_tolerancia
+    li_maximo = fi_passo_nominal + fi_tolerancia
+
+    for li_anterior, li_seguinte in zip(flst_timestamps[:-1], flst_timestamps[1:]):
+        li_intervalo = li_seguinte - li_anterior
+
+        if li_intervalo < li_minimo or li_intervalo > li_maximo:
+            return (f"intervalo de {li_intervalo} s entre {li_anterior} e {li_seguinte} "
+                    f"fora de {li_minimo}..{li_maximo} s")
+
+    return None
 
 # < radar >------------------------------------------------------------------------------
 
