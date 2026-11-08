@@ -9,11 +9,22 @@ backend de nowcast que usa só o OpenCV (sem biblioteca de nowcasting):
 
   1. calcula o movimento (optical flow denso de Farnebäck) entre os dois
      últimos frames observados;
-  2. empurra o último frame ao longo desse movimento, 1, 2, ... N passos
-     adiante (advecção linear).
+  2. preenche o movimento fora do eco (onde o Farnebäck não vê nada e
+     devolve ~0) com a média ponderada do movimento do eco vizinho;
+  3. empurra o último frame ao longo desse movimento, 1, 2, ... N passos
+     adiante (advecção semi-Lagrangiana: a trajetória de cada pixel é
+     seguida passo a passo, e o campo original é amostrado uma vez por
+     passo previsto).
 
 serve de referência simples para comparar com pysteps e rainymotion. O
 contrato (gera_nowcast) e as peças comuns estão em ofl_backend_comum.
+
+2026.nov  mlabru  advecção semi-Lagrangiana (calcula_origens_por_passo) e
+                  fluxo preenchido fora do eco (preenche_fluxo_fora_do_eco).
+                  Antes: um salto só, x - n*u(x), com o vetor do pixel de
+                  DESTINO -- fora do eco u ~ 0 e o eco "não andava" para onde
+                  ainda não estava. Num eco em translação pura (200x200, 3
+                  backends reais) o CSI36 em +60 min era 0,11 (pysteps 1,00).
 
 2026.nov  mlabru  limiar de chuva (ff_limiar_dbz): abaixo dele o pixel não
                   entra no fluxo nem na advecção.
@@ -66,6 +77,15 @@ CF_FARNEBACK_POLY_SIGMA = 1.5
 # Escala fixa = o mesmo eco tem o mesmo tom de cinza nos dois frames.
 CF_DBZ_MIN = 0.0
 CF_DBZ_MAX = 60.0
+
+# preenchimento do fluxo fora do eco: desvio-padrão (pixels) da média
+# gaussiana ponderada pela máscara de eco. Grande o bastante para cobrir o
+# caminho do eco no horizonte da previsão (6 passos x alguns px/passo).
+CF_SIGMA_PREENCHIMENTO_PX = 25.0
+
+# peso mínimo (fração de eco na vizinhança gaussiana) para confiar no fluxo
+# preenchido; abaixo disso não há eco perto e o fluxo fica 0
+CF_PESO_MINIMO_PREENCHIMENTO = 1e-3
 
 # < logging >----------------------------------------------------------------------------
 
@@ -126,44 +146,139 @@ def calcula_fluxo_optico(fnp_dbz_anterior: np.ndarray, fnp_dbz_atual: np.ndarray
                                         flags=0)
 
 # -------------------------------------------------------------------------------------
-def desloca_campo(fnp_campo: np.ndarray, fnp_fluxo: np.ndarray,
-                  ff_num_passos: float) -> np.ndarray:
+def monta_mascara_de_eco(fnp_dbz_anterior: np.ndarray, fnp_dbz_atual: np.ndarray) -> np.ndarray:
     """
-    advecção linear: move o campo ao longo do fluxo, multiplicado por
-    ff_num_passos (1 = próximo passo, 2 = dois passos adiante, ...).
+    pixels com eco em algum dos dois frames -- onde o Farnebäck "vê" algo
+    (tom de cinza > 0) e o fluxo calculado é confiável.
 
-    o cv2.remap funciona "de trás para frente": para cada pixel de destino
-    ele pergunta DE ONDE o valor veio. Por isso o fluxo entra com sinal
-    negativo (origem = destino - deslocamento).
+    :param fnp_dbz_anterior: refletividade (dBZ) no instante t-1 (2D)
+    :param fnp_dbz_atual:    refletividade (dBZ) no instante t   (2D)
+
+    :returns: máscara booleana (2D)
+    """
+    lnp_eco_anterior = converte_dbz_para_imagem_cinza(fnp_dbz_anterior) > 0
+    lnp_eco_atual = converte_dbz_para_imagem_cinza(fnp_dbz_atual) > 0
+
+    return lnp_eco_anterior | lnp_eco_atual
+
+# -------------------------------------------------------------------------------------
+def preenche_fluxo_fora_do_eco(fnp_fluxo: np.ndarray, fnp_mascara_eco: np.ndarray,
+                               ff_sigma_px: float=CF_SIGMA_PREENCHIMENTO_PX) -> np.ndarray:
+    """
+    fora do eco não há textura e o Farnebäck devolve fluxo ~0: o pixel à
+    frente de um eco não "sabe" que o eco vem vindo. Aqui o fluxo fora do
+    eco vira a média gaussiana do fluxo do eco vizinho (convolução
+    normalizada):
+
+        u_preenchido = G * (u . m) / G * m      (m = máscara de eco)
+
+    dentro do eco o fluxo calculado é mantido. Longe de qualquer eco
+    (peso < CF_PESO_MINIMO_PREENCHIMENTO) o fluxo fica 0.
+
+    :param fnp_fluxo: (linhas, colunas, 2), de calcula_fluxo_optico
+    :param fnp_mascara_eco: (linhas, colunas), de monta_mascara_de_eco
+    :param ff_sigma_px: desvio-padrão da média gaussiana (pixels)
+
+    :returns: novo fluxo (float32), mesmo shape
+    """
+    lnp_peso = fnp_mascara_eco.astype(np.float32)
+
+    # sem eco nenhum: nada a preencher
+    if not lnp_peso.any():
+        return fnp_fluxo.astype(np.float32)
+
+    lnp_peso_suavizado = cv2.GaussianBlur(lnp_peso, (0, 0), ff_sigma_px)
+
+    lnp_tem_vizinho = lnp_peso_suavizado >= CF_PESO_MINIMO_PREENCHIMENTO
+    lnp_denominador = np.where(lnp_tem_vizinho, lnp_peso_suavizado, 1.0)
+
+    lnp_preenchido = np.zeros_like(fnp_fluxo, dtype=np.float32)
+
+    for li_componente in range(2):
+        lnp_componente = fnp_fluxo[..., li_componente].astype(np.float32)
+        lnp_soma = cv2.GaussianBlur(lnp_componente * lnp_peso, (0, 0), ff_sigma_px)
+        lnp_media = np.where(lnp_tem_vizinho, lnp_soma / lnp_denominador, 0.0)
+
+        # dentro do eco fica o fluxo calculado
+        lnp_preenchido[..., li_componente] = np.where(fnp_mascara_eco, lnp_componente,
+                                                      lnp_media)
+    return lnp_preenchido
+
+# -------------------------------------------------------------------------------------
+def calcula_origens_por_passo(fnp_fluxo: np.ndarray, fi_num_passos: int) -> list:
+    """
+    retrotrajetórias semi-Lagrangianas: para cada pixel de destino, DE ONDE
+    ele veio 1, 2, ... fi_num_passos passos atrás.
+
+    a cada passo a origem anda para trás pelo fluxo amostrado NA PRÓPRIA
+    origem (e não no pixel de destino, como num salto único x - n*u(x)):
+
+        origem_1 = x - u(x)
+        origem_k = origem_(k-1) - u(origem_(k-1))
+
+    num fluxo uniforme dá o mesmo que x - k*u; num fluxo que varia no
+    espaço (rotação, cisalhamento, borda do eco) segue a curva certa.
+
+    :param fnp_fluxo: deslocamento por passo (linhas, colunas, 2): [..., 0] =
+                      dx (colunas), [..., 1] = dy (linhas)
+    :param fi_num_passos: número de passos
+
+    :returns: lista com fi_num_passos tuplas (coluna_origem, linha_origem),
+              float32 (o formato do cv2.remap)
+    """
+    li_num_linhas, li_num_colunas = fnp_fluxo.shape[:2]
+
+    lnp_coluna, lnp_linha = np.meshgrid(np.arange(li_num_colunas, dtype=np.float32),
+                                        np.arange(li_num_linhas, dtype=np.float32))
+
+    lnp_dx = fnp_fluxo[..., 0].astype(np.float32)
+    lnp_dy = fnp_fluxo[..., 1].astype(np.float32)
+
+    llst_origens = []
+
+    for _ in range(fi_num_passos):
+        # fluxo na posição atual da origem (fora da grade: o da borda)
+        lnp_dx_na_origem = cv2.remap(lnp_dx, lnp_coluna, lnp_linha,
+                                     interpolation=cv2.INTER_LINEAR,
+                                     borderMode=cv2.BORDER_REPLICATE)
+        lnp_dy_na_origem = cv2.remap(lnp_dy, lnp_coluna, lnp_linha,
+                                     interpolation=cv2.INTER_LINEAR,
+                                     borderMode=cv2.BORDER_REPLICATE)
+
+        lnp_coluna = lnp_coluna - lnp_dx_na_origem
+        lnp_linha = lnp_linha - lnp_dy_na_origem
+
+        llst_origens.append((lnp_coluna, lnp_linha))
+
+    return llst_origens
+
+# -------------------------------------------------------------------------------------
+def desloca_campo(fnp_campo: np.ndarray, fnp_coluna_origem: np.ndarray,
+                  fnp_linha_origem: np.ndarray) -> np.ndarray:
+    """
+    amostra o campo nas origens dadas (cv2.remap: para cada pixel de destino,
+    o valor que estava na origem).
 
     :param fnp_campo: campo a mover (2D: linhas x colunas)
-    :param fnp_fluxo: deslocamento por passo (linhas x colunas x 2), de
-                      calcula_fluxo_optico
-    :param ff_num_passos: quantos passos extrapolar
+    :param fnp_coluna_origem: coluna de origem de cada pixel (2D, mesmo shape)
+    :param fnp_linha_origem: linha de origem de cada pixel (2D, mesmo shape)
 
-    :returns: campo deslocado (float32, 2D); pixels que "entram" pela borda
-              ficam com 0
+    :returns: campo deslocado (float32, 2D); origem fora da grade = 0
+              (nada "entra" pela borda)
 
     :raises ValueError: se os shapes não forem compatíveis
     """
-    # valida antes: um erro de shape dentro do OpenCV gera mensagem ilegível
     if 2 != fnp_campo.ndim:
         raise ValueError(f"fnp_campo deve ser 2D, shape={fnp_campo.shape}")
 
-    if fnp_fluxo.shape != (fnp_campo.shape[0], fnp_campo.shape[1], 2):
-        raise ValueError(f"shape do fluxo {fnp_fluxo.shape} incompatível "
+    if (fnp_coluna_origem.shape != fnp_campo.shape or
+            fnp_linha_origem.shape != fnp_campo.shape):
+        raise ValueError(f"shape das origens {fnp_coluna_origem.shape} incompatível "
                          f"com campo {fnp_campo.shape}")
 
-    li_num_linhas, li_num_colunas = fnp_campo.shape
-
-    # coordenadas de cada pixel: coluna (x) e linha (y)
-    lnp_coluna, lnp_linha = np.meshgrid(np.arange(li_num_colunas), np.arange(li_num_linhas))
-
-    # posição de ORIGEM de cada pixel de destino
-    lnp_coluna_origem = (lnp_coluna - ff_num_passos * fnp_fluxo[..., 0]).astype(np.float32)
-    lnp_linha_origem = (lnp_linha - ff_num_passos * fnp_fluxo[..., 1]).astype(np.float32)
-
-    return cv2.remap(fnp_campo.astype(np.float32), lnp_coluna_origem, lnp_linha_origem,
+    return cv2.remap(fnp_campo.astype(np.float32),
+                     fnp_coluna_origem.astype(np.float32),
+                     fnp_linha_origem.astype(np.float32),
                      interpolation=cv2.INTER_LINEAR,
                      borderMode=cv2.BORDER_CONSTANT,
                      borderValue=0.0)
@@ -172,21 +287,24 @@ def desloca_campo(fnp_campo: np.ndarray, fnp_fluxo: np.ndarray,
 def extrapola_chuva(fnp_chuva_atual_mm_h: np.ndarray, fnp_fluxo: np.ndarray,
                     fi_num_passos: int) -> np.ndarray:
     """
-    gera a previsão: desloca o último campo observado 1, 2, ... fi_num_passos
-    vezes o fluxo (movimento constante, sem rotação).
+    gera a previsão: o último campo observado amostrado ao longo das
+    retrotrajetórias (uma amostragem por passo, sempre do campo ORIGINAL --
+    remapear o campo já remapeado borraria o eco a cada passo).
 
     :param fnp_chuva_atual_mm_h: último campo observado em mm/h (2D)
-    :param fnp_fluxo: deslocamento por passo (de calcula_fluxo_optico)
+    :param fnp_fluxo: deslocamento por passo (já preenchido fora do eco)
     :param fi_num_passos: número de passos a prever
 
     :returns: previsão em mm/h (fi_num_passos, linhas, colunas), float32
     """
     llst_campos_previstos = []
 
-    for li_passo in range(1, fi_num_passos + 1):
-        lnp_campo_previsto = desloca_campo(fnp_chuva_atual_mm_h, fnp_fluxo, float(li_passo))
+    for lnp_coluna_origem, lnp_linha_origem in calcula_origens_por_passo(fnp_fluxo,
+                                                                          fi_num_passos):
+        lnp_campo_previsto = desloca_campo(fnp_chuva_atual_mm_h, lnp_coluna_origem,
+                                           lnp_linha_origem)
 
-        # chuva não pode ser negativa (artefato da interpolação nas bordas)
+        # a interpolação bilinear não cria chuva negativa, mas garante
         lnp_campo_previsto = np.clip(lnp_campo_previsto, 0.0, None)
 
         llst_campos_previstos.append(lnp_campo_previsto)
@@ -205,8 +323,10 @@ def gera_nowcast(fnp_refletividade_dbz: np.ndarray, ft_radar: obc.GeometriaRadar
       1. prepara e valida a entrada (frame único vira sequência) e aplica
          o limiar de chuva;
       2. converte dBZ -> mm/h; sem chuva, devolve previsão vazia (None);
-      3. calcula o movimento entre os dois últimos frames (em dBZ);
-      4. extrapola o último frame (em mm/h) fi_num_passos adiante;
+      3. calcula o movimento entre os dois últimos frames (em dBZ) e o
+         preenche fora do eco;
+      4. extrapola o último frame (em mm/h) fi_num_passos adiante, pelas
+         retrotrajetórias semi-Lagrangianas;
       5. converte a previsão para dBZ e grava um PNG por passo.
 
     :param fnp_refletividade_dbz: um frame (2D) ou sequência (3D), em dBZ,
@@ -241,6 +361,10 @@ def gera_nowcast(fnp_refletividade_dbz: np.ndarray, ft_radar: obc.GeometriaRadar
     # 3. movimento entre os dois últimos frames, sobre o dBZ já com o
     #    limiar (ver converte_dbz_para_imagem_cinza), não sobre o mm/h
     lnp_fluxo = calcula_fluxo_optico(lnp_refletividade[-2], lnp_refletividade[-1])
+
+    # fora do eco o Farnebäck não vê movimento: vale o do eco vizinho
+    lnp_mascara_eco = monta_mascara_de_eco(lnp_refletividade[-2], lnp_refletividade[-1])
+    lnp_fluxo = preenche_fluxo_fora_do_eco(lnp_fluxo, lnp_mascara_eco)
     M_LOG.info("[✓] Campo de movimento (Farnebäck) estimado.")
 
     # 4. extrapolação a partir do último frame observado

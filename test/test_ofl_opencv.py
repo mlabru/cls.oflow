@@ -7,6 +7,9 @@ test_ofl_opencv
 testes unitários de ofl_opencv (conversões Z-R, preparo de imagem, optical
 flow de Farnebäck, advecção e o pipeline gera_nowcast)
 
+2026.nov  mlabru  advecção semi-Lagrangiana e fluxo preenchido fora do eco
+                  (origens por passo, desloca_campo com origens).
+
 2026.out  mlabru  novos nomes (gera_nowcast, desloca_campo, ...); conversões
                   Z-R testadas em test_ofl_backend_comum.py
 
@@ -96,28 +99,100 @@ def test_calcula_fluxo_optico_recupera_deslocamento_de_eco_em_dbz():
 # < desloca_campo >----------------------------------------------------------------------
 
 def test_desloca_campo_valida_campo_nao_2d():
-    lnp_field = np.zeros((2, 4, 4))
-    lnp_flow = np.zeros((4, 4, 2))
+    lnp_origem = np.zeros((4, 4), dtype=np.float32)
 
     with pytest.raises(ValueError, match="deve ser 2D"):
-        nc.desloca_campo(lnp_field, lnp_flow, 1.0)
+        nc.desloca_campo(np.zeros((2, 4, 4)), lnp_origem, lnp_origem)
 
 # -------------------------------------------------------------------------------------
-def test_desloca_campo_valida_shape_do_flow():
-    lnp_field = np.zeros((4, 4))
-    lnp_flow = np.zeros((5, 5, 2))
+def test_desloca_campo_valida_shape_das_origens():
+    lnp_origem = np.zeros((5, 5), dtype=np.float32)
 
     with pytest.raises(ValueError, match="incompatível"):
-        nc.desloca_campo(lnp_field, lnp_flow, 1.0)
+        nc.desloca_campo(np.zeros((4, 4)), lnp_origem, lnp_origem)
+
+# < calcula_origens_por_passo >----------------------------------------------------------
+
+def test_origens_com_fluxo_nulo_sao_a_propria_grade():
+    llst = nc.calcula_origens_por_passo(np.zeros((4, 5, 2)), 3)
+
+    assert 3 == len(llst)
+    lnp_coluna, lnp_linha = llst[-1]
+    assert np.array_equal(np.tile(np.arange(5), (4, 1)), lnp_coluna)
+    assert np.array_equal(np.tile(np.arange(4)[:, None], (1, 5)), lnp_linha)
 
 # -------------------------------------------------------------------------------------
-def test_desloca_campo_fluxo_nulo_preserva_campo():
-    lnp_field = np.arange(16, dtype=float).reshape(4, 4)
-    lnp_flow = np.zeros((4, 4, 2))
+def test_origens_com_fluxo_uniforme_andam_k_vezes_o_fluxo():
+    lnp_fluxo = np.zeros((10, 10, 2))
+    lnp_fluxo[..., 0] = 1.5     # dx
+    lnp_fluxo[..., 1] = -0.5    # dy
 
-    lnp_result = nc.desloca_campo(lnp_field, lnp_flow, 3.0)
+    llst = nc.calcula_origens_por_passo(lnp_fluxo, 4)
 
-    assert np.allclose(lnp_field, lnp_result, atol=1e-5)
+    for li_passo, (lnp_coluna, lnp_linha) in enumerate(llst, start=1):
+        assert np.allclose(lnp_coluna[5, 5], 5 - 1.5 * li_passo)
+        assert np.allclose(lnp_linha[5, 5], 5 + 0.5 * li_passo)
+
+# -------------------------------------------------------------------------------------
+def test_origens_seguem_o_fluxo_da_origem_e_nao_do_destino():
+    # fluxo de 2 px/passo só nas colunas < 6; no destino (coluna 7) é 0.
+    # Um salto único x - 2*u(x) não andaria; a trajetória volta pela origem
+    lnp_fluxo = np.zeros((3, 12, 2))
+    lnp_fluxo[:, :6, 0] = 2.0
+
+    llst = nc.calcula_origens_por_passo(lnp_fluxo, 2)
+
+    assert np.allclose(llst[0][0][1, 7], 7.0)
+    lnp_fluxo[:, 6:, 0] = 2.0
+    llst = nc.calcula_origens_por_passo(lnp_fluxo, 2)
+    assert np.allclose(llst[1][0][1, 7], 3.0)
+
+# < preenche_fluxo_fora_do_eco >---------------------------------------------------------
+
+def test_preenche_fluxo_fora_do_eco_usa_o_movimento_do_eco_vizinho():
+    lnp_mascara = np.zeros((60, 60), dtype=bool)
+    lnp_mascara[25:35, 25:35] = True
+
+    # Farnebäck: (3, -1) no eco, ~0 fora
+    lnp_fluxo = np.zeros((60, 60, 2))
+    lnp_fluxo[lnp_mascara] = (3.0, -1.0)
+
+    lnp_preenchido = nc.preenche_fluxo_fora_do_eco(lnp_fluxo, lnp_mascara)
+
+    # dentro do eco: o calculado; à frente do eco: o do eco
+    assert np.allclose(lnp_preenchido[30, 30], (3.0, -1.0))
+    assert np.allclose(lnp_preenchido[30, 45], (3.0, -1.0), atol=1e-4)
+
+# -------------------------------------------------------------------------------------
+def test_preenche_fluxo_sem_eco_nao_altera():
+    lnp_fluxo = np.full((8, 8, 2), 0.25)
+
+    lnp_preenchido = nc.preenche_fluxo_fora_do_eco(lnp_fluxo, np.zeros((8, 8), dtype=bool))
+
+    assert np.allclose(lnp_fluxo, lnp_preenchido)
+
+# < extrapola_chuva >--------------------------------------------------------------------
+
+def test_extrapola_chuva_fluxo_nulo_preserva_campo():
+    lnp_campo = np.arange(16, dtype=float).reshape(4, 4)
+
+    lnp_previsao = nc.extrapola_chuva(lnp_campo, np.zeros((4, 4, 2)), 3)
+
+    assert (3, 4, 4) == lnp_previsao.shape
+    assert np.allclose(lnp_campo, lnp_previsao[-1], atol=1e-5)
+
+# -------------------------------------------------------------------------------------
+def test_extrapola_chuva_translacao_inteira_e_exata():
+    # bloco de chuva andando 2 colunas por passo, com fluxo preenchido
+    lnp_campo = np.zeros((20, 40))
+    lnp_campo[8:12, 5:9] = 10.0
+    lnp_fluxo = np.zeros((20, 40, 2))
+    lnp_fluxo[..., 0] = 2.0
+
+    lnp_previsao = nc.extrapola_chuva(lnp_campo, lnp_fluxo, 6)
+
+    # +6 passos = 12 colunas, sem borrar (amostragem do campo original)
+    assert np.array_equal(np.roll(lnp_campo, 12, axis=1), lnp_previsao[-1])
 
 # < gera_nowcast >-----------------------------------------------------------------------
 
@@ -193,5 +268,30 @@ def test_gera_nowcast_eco_abaixo_do_limiar_e_sem_chuva(ft_radar, tmp_path):
                                  fs_prefixo_saida=str(tmp_path / "x"), ff_limiar_dbz=-32.0)
 
     assert (2, 20, 20) == lz_f.shape
+
+# -------------------------------------------------------------------------------------
+def test_gera_nowcast_eco_em_translacao_mantem_o_acerto_no_horizonte(ft_radar, tmp_path):
+    # eco gaussiano andando (3, 4) px/passo: com o fluxo preenchido e a
+    # advecção semi-Lagrangiana o +6 cai sobre o eco verdadeiro (antes: um
+    # salto com fluxo ~0 à frente do eco deixava o eco quase parado)
+    lnp_y, lnp_x = np.mgrid[0:200, 0:200]
+
+    def _eco(fi_passo):
+        lnp_bolha = 45.0 - ((lnp_y - 60 - 3 * fi_passo) ** 2 +
+                            (lnp_x - 40 - 4 * fi_passo) ** 2) / 12.0
+        return np.where(lnp_bolha > 15.0, lnp_bolha, -32.0)
+
+    lnp_refl = np.stack([_eco(li) for li in range(4)])
+
+    lz_f, _, _ = nc.gera_nowcast(lnp_refl, ft_radar, fi_num_passos=6,
+                                 fs_prefixo_saida=str(tmp_path / "x"))
+
+    lnp_previsto = lz_f[-1] >= 36.0
+    lnp_observado = _eco(3 + 6) >= 36.0
+    li_acertos = int(np.sum(lnp_previsto & lnp_observado))
+    li_erros = int(np.sum(lnp_previsto ^ lnp_observado))
+
+    # CSI36 em +6
+    assert li_acertos / (li_acertos + li_erros) > 0.8
 
 # < the end >----------------------------------------------------------------------------
