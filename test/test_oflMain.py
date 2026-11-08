@@ -8,6 +8,9 @@ testes unitários de oflMain (arg_parse, main() lendo sequência do catálogo
 SQLite, e o contrato de contenção de exceções de executa_backend -- nunca
 propaga, sempre retorna (nome, sucesso, erro))
 
+2026.nov  mlabru  --limiar-dbz (padrão OFL_LIMIAR_CHUVA_DBZ/36) chega ao
+                  backend e é gravado em referencia.json.
+
 2026.nov  mlabru  modo operacional (--operacional/--ultima-entrada), código
                   de saída 2 e verificação da previsão anterior.
 
@@ -59,6 +62,7 @@ def _injeta_backend(monkeypatch, fs_nome: str, fmod) -> None:
 def test_arg_parse_defaults(monkeypatch):
     monkeypatch.delenv("OFL_CATALOG_DB", raising=False)
     monkeypatch.delenv("OFL_CAPPI_DIR", raising=False)
+    monkeypatch.delenv("OFL_LIMIAR_CHUVA_DBZ", raising=False)
     monkeypatch.setattr(sys, "argv", ["oflMain.py", "-r", "CGU", "-a", "400"])
 
     largs = no.arg_parse()
@@ -72,6 +76,8 @@ def test_arg_parse_defaults(monkeypatch):
     assert "./data/dbase/catalog.db" == largs.catalog
     assert "./data/cappi" == largs.cappi_dir
     assert "./data/cache/nowcast" == largs.saida
+    # limiar de chuva padrão: 36 dBZ
+    assert 36.0 == largs.limiar_dbz
 
 # -------------------------------------------------------------------------------------
 def test_arg_parse_exige_radar_e_alcance(monkeypatch, capsys):
@@ -93,6 +99,26 @@ def test_arg_parse_env_vars_definem_defaults(monkeypatch):
 
     assert "/env/catalog.db" == largs.catalog
     assert "/env/cappi" == largs.cappi_dir
+
+# -------------------------------------------------------------------------------------
+def test_arg_parse_limiar_por_env_e_por_opcao(monkeypatch, capsys):
+    monkeypatch.setenv("OFL_LIMIAR_CHUVA_DBZ", "30")
+    monkeypatch.setattr(sys, "argv", ["oflMain.py", "-r", "CGU", "-a", "400"])
+    assert 30.0 == no.arg_parse().limiar_dbz
+
+    # a opção vence a variável de ambiente
+    monkeypatch.setattr(sys, "argv", ["oflMain.py", "-r", "CGU", "-a", "400",
+                                      "--limiar-dbz", "-32"])
+    assert -32.0 == no.arg_parse().limiar_dbz
+
+    # valor inválido: mensagem de uso (código 2), não traceback
+    monkeypatch.setenv("OFL_LIMIAR_CHUVA_DBZ", "abc")
+    monkeypatch.setattr(sys, "argv", ["oflMain.py", "-r", "CGU", "-a", "400"])
+    try:
+        no.arg_parse()
+        assert False, "deveria ter recusado"
+    except SystemExit as le_saida:
+        assert 2 == le_saida.code
 
 # < ofl_catalog (via oc.*) >-------------------------------------------------------------
 
@@ -438,7 +464,7 @@ def test_executa_backend_sucesso_retorna_tupla_ok(monkeypatch, tmp_path):
 
     lresult = no.executa_backend(no.TarefaBackend("opencv", lnp_refl,
                                                   obc.GeometriaRadar(-30., -52., 200., 240.),
-                                                  6, 5, ls_prefix))
+                                                  6, 5, ls_prefix, 36.0))
 
     assert ("opencv", True, None) == lresult
     assert 1 == len(llst_chamadas)
@@ -457,7 +483,7 @@ def test_executa_backend_sem_previsao_nao_grava_npy(monkeypatch, tmp_path):
 
     lresult = no.executa_backend(no.TarefaBackend("opencv", np.zeros((4, 4, 4)),
                                                   obc.GeometriaRadar(0., 0., 0., 1.), 6, 10,
-                                                  ls_prefix))
+                                                  ls_prefix, 36.0))
 
     assert ("opencv", True, None) == lresult
     assert not pathlib.Path(ls_prefix + ".npy").exists()
@@ -466,7 +492,7 @@ def test_executa_backend_sem_previsao_nao_grava_npy(monkeypatch, tmp_path):
 def test_executa_backend_backend_desconhecido_retorna_tupla_falha():
     lresult = no.executa_backend(no.TarefaBackend("xyz", np.zeros((4, 2, 2)),
                                                   obc.GeometriaRadar(0., 0., 0., 1.), 6, 5,
-                                                  "prefix"))
+                                                  "prefix", 36.0))
 
     ls_nome, lv_ok, ls_erro = lresult
     assert "xyz" == ls_nome
@@ -485,7 +511,7 @@ def test_executa_backend_excecao_do_backend_e_contida(monkeypatch, tmp_path):
 
     ls_nome, lv_ok, ls_erro = no.executa_backend(
         no.TarefaBackend("opencv", np.zeros((4, 2, 2)), obc.GeometriaRadar(0., 0., 0., 1.),
-                         6, 5, str(tmp_path / "prefix")))
+                         6, 5, str(tmp_path / "prefix"), 36.0))
 
     assert "opencv" == ls_nome
     assert lv_ok is False
@@ -560,6 +586,7 @@ def test_main_operacional_parte_do_ultimo_volume_observado(tmp_path, monkeypatch
     assert ldct_r["target"] is None
     assert "operacional" == ldct_r["modo"]
     assert "nwc400v2" == ldct_r["preset"]
+    assert 36.0 == ldct_r["limiar_dbz"]
 
 # -------------------------------------------------------------------------------------
 def test_main_operacional_serie_com_buraco_retorna_2(tmp_path, monkeypatch):
@@ -648,5 +675,30 @@ def test_main_operacional_verify_sem_previsao_anterior_nao_falha(tmp_path, monke
 
     assert no.CI_SAIDA_OK == no.main()
     assert not (lpth_saida / "verify.json").exists()
+
+# -------------------------------------------------------------------------------------
+def test_main_limiar_dbz_chega_ao_backend(tmp_path, monkeypatch):
+    llst_ts = [CI_T0_OPER + li * 600 for li in range(4)]
+    lpth_db = _make_catalog_operacional(tmp_path, llst_ts)
+    lpth_cappi = _make_cappi_nwc(tmp_path, "nwc400v2", "STI", 400, llst_ts)
+
+    llst_limiares = []
+
+    def _apply(f_refl, ft_radar, **k):
+        llst_limiares.append(k["ff_limiar_dbz"])
+        return obc.ResultadoNowcast(None, None, {})
+
+    lmod_fake = type(sys)("ofl_opencv_fake_limiar")
+    lmod_fake.gera_nowcast = _apply
+    _injeta_backend(monkeypatch, "opencv", lmod_fake)
+    monkeypatch.setattr(no, "MLST_BACKENDS_DISPONIVEIS", ["opencv"])
+    monkeypatch.setattr(no.mp, "Pool", _PoolSerial)
+
+    monkeypatch.setattr(sys, "argv",
+                        _argv_operacional(lpth_db, lpth_cappi, tmp_path / "saida",
+                                          "--operacional", "--limiar-dbz", "25"))
+
+    assert no.CI_SAIDA_OK == no.main()
+    assert [25.0] == llst_limiares
 
 # < the end >----------------------------------------------------------------------------

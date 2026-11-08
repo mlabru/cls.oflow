@@ -70,4 +70,33 @@ def test_gera_nowcast_sequencia_gera_previsao(ft_radar, tmp_path):
 
     assert (2, 24, 24) == lz_f.shape
 
+# -------------------------------------------------------------------------------------
+def test_gera_nowcast_eco_abaixo_do_limiar_e_sem_chuva(ft_radar, tmp_path):
+    # eco de 30 dBZ: abaixo do limiar padrão (36) não há o que prever
+    lnp_refl = np.full((4, 20, 20), -32.0)
+    lnp_refl[:, 5:10, 5:10] = 30.0
+
+    lz_f, lr_f, _ = nc.gera_nowcast(lnp_refl, ft_radar, fi_num_passos=2,
+                                    fs_prefixo_saida=str(tmp_path / "x"))
+
+    assert lz_f is None
+    assert lr_f is None
+
+    # limiar desligado (-32): o mesmo eco é previsto
+    lz_f, _, _ = nc.gera_nowcast(lnp_refl, ft_radar, fi_num_passos=2,
+                                 fs_prefixo_saida=str(tmp_path / "x"), ff_limiar_dbz=-32.0)
+
+    assert (2, 20, 20) == lz_f.shape
+
+# -------------------------------------------------------------------------------------
+def test_transforma_chuva_em_db():
+    lnp_mm_h = np.array([[[10.0, 0.0], [0.05, 1.0]]])
+
+    lnp_db = nc.transforma_chuva_em_db(lnp_mm_h, {"transform": None})
+
+    # 10*log10(R); abaixo de 0,1 mm/h vale CF_VALOR_ZERO_DB
+    assert np.allclose([[[10.0, nc.CF_VALOR_ZERO_DB], [nc.CF_VALOR_ZERO_DB, 0.0]]], lnp_db)
+    # o original não é alterado
+    assert 10.0 == lnp_mm_h[0, 0, 0]
+
 # < the end >----------------------------------------------------------------------------

@@ -15,6 +15,9 @@ backend de nowcast que usa só o OpenCV (sem biblioteca de nowcasting):
 serve de referência simples para comparar com pysteps e rainymotion. O
 contrato (gera_nowcast) e as peças comuns estão em ofl_backend_comum.
 
+2026.nov  mlabru  limiar de chuva (ff_limiar_dbz): abaixo dele o pixel não
+                  entra no fluxo nem na advecção.
+
 2026.out  mlabru  peças comuns movidas para ofl_backend_comum; entrada única
                   gera_nowcast(); nomes descritivos.
 
@@ -193,12 +196,14 @@ def extrapola_chuva(fnp_chuva_atual_mm_h: np.ndarray, fnp_fluxo: np.ndarray,
 # -------------------------------------------------------------------------------------
 def gera_nowcast(fnp_refletividade_dbz: np.ndarray, ft_radar: obc.GeometriaRadar,
                  fi_num_passos: int=6, fi_passo_minutos: int=10,
-                 fs_prefixo_saida: str="nowcast") -> obc.ResultadoNowcast:
+                 fs_prefixo_saida: str="nowcast",
+                 ff_limiar_dbz: float=obc.CF_LIMIAR_CHUVA_DBZ_PADRAO) -> obc.ResultadoNowcast:
     """
     nowcast por optical flow de Farnebäck + advecção linear.
 
     fluxo:
-      1. prepara e valida a entrada (frame único vira sequência);
+      1. prepara e valida a entrada (frame único vira sequência) e aplica
+         o limiar de chuva;
       2. converte dBZ -> mm/h; sem chuva, devolve previsão vazia (None);
       3. calcula o movimento entre os dois últimos frames (em dBZ);
       4. extrapola o último frame (em mm/h) fi_num_passos adiante;
@@ -210,6 +215,8 @@ def gera_nowcast(fnp_refletividade_dbz: np.ndarray, ft_radar: obc.GeometriaRadar
     :param fi_num_passos: número de passos a prever
     :param fi_passo_minutos: minutos entre passos (só para os títulos)
     :param fs_prefixo_saida: caminho + prefixo dos PNG (<prefixo>_NN.png)
+    :param ff_limiar_dbz: abaixo deste valor o pixel é "sem chuva" (ver
+                          obc.aplica_limiar_de_chuva)
 
     :returns: ResultadoNowcast (previsão em dBZ e mm/h, ou None se sem chuva)
 
@@ -221,6 +228,9 @@ def gera_nowcast(fnp_refletividade_dbz: np.ndarray, ft_radar: obc.GeometriaRadar
     ldct_metadados = obc.monta_metadados(ft_radar, lnp_refletividade)
     obc.valida_refletividade(lnp_refletividade)
 
+    # pixels abaixo do limiar não entram no movimento nem na extrapolação
+    lnp_refletividade = obc.aplica_limiar_de_chuva(lnp_refletividade, ff_limiar_dbz)
+
     # 2. dBZ -> mm/h
     lnp_chuva_mm_h = obc.substitui_invalidos_por_zero(
                          obc.converte_dbz_para_mm_h(lnp_refletividade))
@@ -228,8 +238,8 @@ def gera_nowcast(fnp_refletividade_dbz: np.ndarray, ft_radar: obc.GeometriaRadar
     if not obc.existe_chuva(lnp_chuva_mm_h):
         return obc.ResultadoNowcast(None, None, ldct_metadados)
 
-    # 3. movimento entre os dois últimos frames, sobre o dBZ (ver
-    #    converte_dbz_para_imagem_cinza), não sobre o mm/h
+    # 3. movimento entre os dois últimos frames, sobre o dBZ já com o
+    #    limiar (ver converte_dbz_para_imagem_cinza), não sobre o mm/h
     lnp_fluxo = calcula_fluxo_optico(lnp_refletividade[-2], lnp_refletividade[-1])
     M_LOG.info("[✓] Campo de movimento (Farnebäck) estimado.")
 

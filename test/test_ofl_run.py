@@ -261,6 +261,7 @@ def test_executa_optical_flow_passa_a_ultima_entrada_ao_oflmain(tmp_path):
     assert 0 == lproc.returncode, lproc.stderr
     llst_args = lpth_args.read_text().splitlines()[0].split()
     assert "1792419023" == llst_args[llst_args.index("--ultima-entrada") + 1]
+    assert "36" == llst_args[llst_args.index("--limiar-dbz") + 1]
     assert "--verify" not in llst_args
 
 # -------------------------------------------------------------------------------------

@@ -30,7 +30,7 @@ pytestmark = pytest.mark.skipif(shutil.which("bash") is None, reason="bash ausen
 # variáveis impressas após o source
 CLST_VARS = ("OFL_LIB_DIR", "OFL_PATH", "OFL_CATALOG_DB", "OFL_CAPPI_DIR",
              "OFL_AGE_MAX_SECS", "OFL_TIMEOUT_SECS", "OFL_VERIFY", "OFL_MAPA_CACHE",
-             "OFL_VENV", "OFL_DB_TIMEOUT_MS")
+             "OFL_VENV", "OFL_DB_TIMEOUT_MS", "OFL_LIMIAR_CHUVA_DBZ")
 
 # < helpers >----------------------------------------------------------------------------
 
@@ -77,6 +77,7 @@ def test_defaults_de_producao():
     assert "60" == ldct["OFL_TIMEOUT_SECS"]
     assert "10000" == ldct["OFL_DB_TIMEOUT_MS"]
     assert "false" == ldct["OFL_VERIFY"]
+    assert "36" == ldct["OFL_LIMIAR_CHUVA_DBZ"]
     assert "/home/fulano/Public/oflw/data/cache/mapa" == ldct["OFL_MAPA_CACHE"]
     # mesmo virtualenv do 27.nowcast
     assert "/home/fulano/.venv" == ldct["OFL_VENV"]
@@ -88,7 +89,8 @@ def test_overrides_por_env_var(tmp_path):
     li_rc, ldct, _ = _source({"OFL_PATH": str(tmp_path / "x"),
                               "OFL_AGE_MAX_SECS": "0",
                               "OFL_TIMEOUT_SECS": "300",
-                              "OFL_DB_TIMEOUT_MS": "500"})
+                              "OFL_DB_TIMEOUT_MS": "500",
+                              "OFL_LIMIAR_CHUVA_DBZ": "-32"})
 
     assert 0 == li_rc
     assert str(tmp_path / "x") == ldct["OFL_PATH"]
@@ -97,6 +99,7 @@ def test_overrides_por_env_var(tmp_path):
     assert "0" == ldct["OFL_AGE_MAX_SECS"]
     assert "300" == ldct["OFL_TIMEOUT_SECS"]
     assert "500" == ldct["OFL_DB_TIMEOUT_MS"]
+    assert "-32" == ldct["OFL_LIMIAR_CHUVA_DBZ"]
 
 # < trava MET_ENV=test >-----------------------------------------------------------------
 

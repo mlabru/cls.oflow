@@ -36,7 +36,7 @@ passageira); 1 nos demais erros.
 
 $ python oflMain.py --radar CGU --alcance 400 [--catalog catalog.db]
                     [--cappi-dir ./data/cappi] [--saida ./teste] [-p nowcast]
-                    [--preset nwc400v2]
+                    [--preset nwc400v2] [--limiar-dbz 36]
                     [--operacional [--ultima-entrada EPOCH]
                                    [--previsao-anterior DIR]]
                     [--quality-max 0] [--target EPOCH] [--verify]
@@ -47,6 +47,10 @@ $ python oflMain.py --radar CGU --alcance 400 [--catalog catalog.db]
                   sequences; código de saída 2 para série inválida;
                   verificação da previsão anterior (--previsao-anterior);
                   referencia.json ganha "preset" e "modo".
+
+2026.nov  mlabru  --limiar-dbz (padrão OFL_LIMIAR_CHUVA_DBZ ou 36 dBZ):
+                  limiar de chuva repassado aos backends; gravado em
+                  referencia.json e verify.json ("limiar_dbz").
 
 2026.out  mlabru  grava <saida>/referencia.json para o GIF montado
                   (backends lado a lado) do oflMakGIF.
@@ -158,6 +162,7 @@ class TarefaBackend(typing.NamedTuple):
     num_passos: int
     passo_minutos: int
     prefixo_saida: str
+    limiar_dbz: float
 
 
 class ResultadoBackend(typing.NamedTuple):
@@ -240,7 +245,8 @@ def executa_backend(ft_tarefa: TarefaBackend) -> ResultadoBackend:
         lresultado = lmodulo_backend.gera_nowcast(ft_tarefa.refletividade_dbz, ft_tarefa.radar,
                                                   fi_num_passos=ft_tarefa.num_passos,
                                                   fi_passo_minutos=ft_tarefa.passo_minutos,
-                                                  fs_prefixo_saida=ft_tarefa.prefixo_saida)
+                                                  fs_prefixo_saida=ft_tarefa.prefixo_saida,
+                                                  ff_limiar_dbz=ft_tarefa.limiar_dbz)
 
         _grava_previsao(lresultado.previsao_dbz, ft_tarefa.prefixo_saida)
 
@@ -281,6 +287,14 @@ def arg_parse() -> argparse.Namespace:
                          help="diretório de saída dos plots")
     lparser.add_argument("--preset", type=str, default=None,
                          help="preset do CAPPI (ex: nwc250v2); se omitido, qualquer um")
+    # padrão em texto: o argparse aplica type=float também ao padrão, então
+    # um OFL_LIMIAR_CHUVA_DBZ inválido vira uma mensagem de uso, não um traceback
+    lparser.add_argument("--limiar-dbz", type=float,
+                         default=os.environ.get("OFL_LIMIAR_CHUVA_DBZ",
+                                                f"{obc.CF_LIMIAR_CHUVA_DBZ_PADRAO:g}"),
+                         help="limiar de chuva (dBZ): abaixo dele o pixel não entra no "
+                              "nowcast; padrão OFL_LIMIAR_CHUVA_DBZ ou "
+                              f"{obc.CF_LIMIAR_CHUVA_DBZ_PADRAO:g}; <= -32 desliga")
     lparser.add_argument("--operacional", action="store_true",
                          help="entradas = os 4 CAPPIs observados mais recentes "
                               "(cappi_products), em vez de uma linha de sequences")
@@ -492,7 +506,8 @@ def monta_tarefas(fargs: argparse.Namespace, fnp_pilha_dbz: np.ndarray,
                                           radar=ft_radar,
                                           num_passos=CI_NUM_PASSOS_PREVISAO,
                                           passo_minutos=fi_passo_minutos,
-                                          prefixo_saida=str(lpth_prefixo)))
+                                          prefixo_saida=str(lpth_prefixo),
+                                          limiar_dbz=fargs.limiar_dbz))
     return llst_tarefas
 
 # -------------------------------------------------------------------------------------
@@ -557,6 +572,7 @@ def grava_referencia(fargs: argparse.Namespace, fdct_sequencia: dict,
                        "alcance": fargs.alcance,
                        "preset": fdct_sequencia.get("preset"),
                        "modo": ls_modo,
+                       "limiar_dbz": fargs.limiar_dbz,
                        "referencia": fdct_sequencia["input_4"],
                        "target": fdct_sequencia["target"],
                        "timestep_min": fi_passo_minutos,
@@ -633,6 +649,7 @@ def verifica_contra_target(fargs: argparse.Namespace, fdct_sequencia: dict,
                            "alcance": fargs.alcance,
                            "preset": ls_preset,
                            "quality": fdct_sequencia.get("quality"),
+                           "limiar_dbz": fargs.limiar_dbz,
                            "target": fdct_sequencia["target"],
                            "timestep_min": fi_passo_minutos})
 
@@ -754,6 +771,7 @@ def verifica_previsao_anterior(fargs: argparse.Namespace, fdct_serie: dict,
                            "preset": ls_preset,
                            "quality": 0,
                            "modo": "operacional",
+                           "limiar_dbz": ldct_referencia.get("limiar_dbz"),
                            "referencia": int(ldct_referencia["referencia"]),
                            "target": li_observado,
                            "timestep_min": int(ldct_referencia["timestep_min"])})

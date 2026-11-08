@@ -57,4 +57,22 @@ def test_gera_nowcast_um_unico_frame_duplica_e_gera_previsao(ft_radar, tmp_path)
     for li in range(1, 4):
         assert pathlib.Path(f"{ls_prefix}_{li:02d}.png").exists()
 
+# -------------------------------------------------------------------------------------
+def test_gera_nowcast_eco_abaixo_do_limiar_e_sem_chuva(ft_radar, tmp_path):
+    # eco de 30 dBZ: abaixo do limiar padrão (36) não há o que prever
+    lnp_refl = np.full((2, 20, 20), -32.0)
+    lnp_refl[:, 5:10, 5:10] = 30.0
+
+    lz_f, lr_f, _ = nc.gera_nowcast(lnp_refl, ft_radar, fi_num_passos=2,
+                                    fs_prefixo_saida=str(tmp_path / "x"))
+
+    assert lz_f is None
+    assert lr_f is None
+
+    # limiar desligado (-32): o mesmo eco é previsto
+    lz_f, _, _ = nc.gera_nowcast(lnp_refl, ft_radar, fi_num_passos=2,
+                                 fs_prefixo_saida=str(tmp_path / "x"), ff_limiar_dbz=-32.0)
+
+    assert (2, 20, 20) == lz_f.shape
+
 # < the end >----------------------------------------------------------------------------

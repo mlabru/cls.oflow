@@ -82,6 +82,34 @@ def test_substitui_invalidos_por_zero():
 
     assert [0., 0., 0., 2.] == lnp.tolist()
 
+# -------------------------------------------------------------------------------------
+def test_aplica_limiar_de_chuva():
+    lnp_dbz = np.array([[40.0, 36.0], [35.9, -32.0], [np.nan, 50.0]], dtype=np.float32)
+
+    lnp_resultado = obc.aplica_limiar_de_chuva(lnp_dbz, 36.0)
+
+    # abaixo do limiar vira NaN; o limiar em si fica; NaN continua NaN
+    assert np.array_equal(np.array([[40.0, 36.0], [np.nan, np.nan], [np.nan, 50.0]]),
+                          lnp_resultado, equal_nan=True)
+    # float32 dos CAPPIs é mantido; o original não muda
+    assert np.float32 == lnp_resultado.dtype
+    assert -32.0 == lnp_dbz[1, 1]
+
+# -------------------------------------------------------------------------------------
+def test_aplica_limiar_de_chuva_desligado_nao_altera_nada():
+    lnp_dbz = np.array([[40.0, -32.0], [np.nan, 10.0]], dtype=np.float32)
+
+    lnp_resultado = obc.aplica_limiar_de_chuva(lnp_dbz, -32.0)
+
+    assert np.array_equal(lnp_dbz, lnp_resultado, equal_nan=True)
+
+# -------------------------------------------------------------------------------------
+def test_aplica_limiar_de_chuva_em_inteiros_vira_float():
+    lnp_resultado = obc.aplica_limiar_de_chuva(np.array([10, 40]), 36.0)
+
+    assert np.isnan(lnp_resultado[0])
+    assert 40.0 == lnp_resultado[1]
+
 # < geografia e metadados >--------------------------------------------------------------
 
 def test_caixa_geografica_no_equador_e_simetrica():

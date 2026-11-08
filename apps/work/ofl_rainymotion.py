@@ -13,6 +13,8 @@ o rainymotion não é instalável via pip/conda e está copiado em
 apps/rainymotion/ (ver as marcas [25.oflow] lá). O contrato (gera_nowcast)
 e as peças comuns estão em ofl_backend_comum.
 
+2026.nov  mlabru  limiar de chuva (ff_limiar_dbz).
+
 2026.out  mlabru  peças comuns movidas para ofl_backend_comum; entrada única
                   gera_nowcast(); nomes descritivos.
 
@@ -65,12 +67,14 @@ def executa_modelo_dense(fnp_chuva_mm_h: np.ndarray, fi_num_passos: int) -> np.n
 # -------------------------------------------------------------------------------------
 def gera_nowcast(fnp_refletividade_dbz: np.ndarray, ft_radar: obc.GeometriaRadar,
                  fi_num_passos: int=6, fi_passo_minutos: int=10,
-                 fs_prefixo_saida: str="nowcast") -> obc.ResultadoNowcast:
+                 fs_prefixo_saida: str="nowcast",
+                 ff_limiar_dbz: float=obc.CF_LIMIAR_CHUVA_DBZ_PADRAO) -> obc.ResultadoNowcast:
     """
     nowcast pelo modelo Dense do rainymotion.
 
     fluxo:
-      1. prepara e valida a entrada (frame único vira sequência de 2);
+      1. prepara e valida a entrada (frame único vira sequência de 2) e
+         aplica o limiar de chuva;
       2. converte dBZ -> mm/h; sem chuva, devolve previsão vazia (None);
       3. roda o modelo (movimento + advecção) fi_num_passos adiante;
       4. converte a previsão para dBZ e grava um PNG por passo.
@@ -81,6 +85,8 @@ def gera_nowcast(fnp_refletividade_dbz: np.ndarray, ft_radar: obc.GeometriaRadar
     :param fi_num_passos: número de passos a prever
     :param fi_passo_minutos: minutos entre passos (só para os títulos)
     :param fs_prefixo_saida: caminho + prefixo dos PNG (<prefixo>_NN.png)
+    :param ff_limiar_dbz: abaixo deste valor o pixel é "sem chuva" (ver
+                          obc.aplica_limiar_de_chuva)
 
     :returns: ResultadoNowcast (previsão em dBZ e mm/h, ou None se sem chuva)
 
@@ -91,6 +97,9 @@ def gera_nowcast(fnp_refletividade_dbz: np.ndarray, ft_radar: obc.GeometriaRadar
                                                               fi_num_copias=CI_MINIMO_FRAMES)
     ldct_metadados = obc.monta_metadados(ft_radar, lnp_refletividade)
     obc.valida_refletividade(lnp_refletividade)
+
+    # pixels abaixo do limiar não entram no movimento nem na extrapolação
+    lnp_refletividade = obc.aplica_limiar_de_chuva(lnp_refletividade, ff_limiar_dbz)
 
     # 2. dBZ -> mm/h
     lnp_chuva_mm_h = obc.substitui_invalidos_por_zero(

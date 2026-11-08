@@ -25,6 +25,8 @@
 # inteira. Por isso todo caminho normal ("nada a fazer" incluído) termina
 # com "return 0".
 #
+# 2026.nov  mlabru  executa_optical_flow passa --limiar-dbz (OFL_LIMIAR_CHUVA_DBZ)
+#
 # 2026.nov  mlabru  modo operacional: pares e última entrada lidos de
 #                   cappi_products (volumes observados prontos), oflMain.py
 #                   com --ultima-entrada (a previsão parte do último volume
@@ -451,6 +453,7 @@ executa_optical_flow()
     PYTHONPATH="${OFL_LIB_DIR}/apps" timeout "${OFL_TIMEOUT_SECS}" \
         python3 "${OFL_LIB_DIR}/apps/oflMain.py" \
         -r "${ls_radar}" -a "${li_alcance}" --ultima-entrada "${ls_entrada}" \
+        --limiar-dbz "${OFL_LIMIAR_CHUVA_DBZ}" \
         --catalog "${OFL_CATALOG_DB}" --cappi-dir "${OFL_CAPPI_DIR}" \
         -p "${ls_prefixo}" -s "${ls_diretorio_temporario}" "${larr_opcao_verify[@]}" \
         >> "${OFL_LOG_APP}" 2>> "${OFL_LOG_ERR}" || li_codigo_saida=$?

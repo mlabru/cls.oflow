@@ -14,6 +14,8 @@
 # OFL_AGE_MAX_SECS, OFL_TIMEOUT_SECS e OFL_VERIFY são usados pelo ambiente
 # de teste (21.mvol/04.dvl/tst_env/tst_setup.sh). Não renomear.
 #
+# 2026.nov  mlabru  OFL_LIMIAR_CHUVA_DBZ (limiar de chuva, padrão 36 dBZ)
+#
 # 2026.nov  mlabru  OFL_SAIDA_SEM_SERIE_VALIDA (modo operacional do oflMain.py)
 #
 # 2026.nov  mlabru  a lib comum agora se chama cls_common.sh (era
@@ -108,15 +110,21 @@ OFL_DB_TIMEOUT_MS="${OFL_DB_TIMEOUT_MS:-10000}"
 # cartopy, ...) -- o mesmo do 27.nowcast. Sem ele, usa o python3 do sistema.
 OFL_VENV="${OFL_VENV:-${HOME:-/home/$(id -un)}/.venv}"
 
-# [env] idade máxima (s) do "target" de uma sequência: mais velha que isso
-# é ignorada (2 horas). 0 = sem limite (replay de dados antigos em teste).
+# [env] idade máxima (s) do volume observado mais novo de um par: mais
+# velho que isso, o par é ignorado (2 horas). 0 = sem limite (replay de dados antigos em teste).
 OFL_AGE_MAX_SECS="${OFL_AGE_MAX_SECS:-$((2 * 60 * 60))}"
 
 # [env] tempo máximo (s) de cada chamada a oflMain.py e a oflMakGIF.py
 OFL_TIMEOUT_SECS="${OFL_TIMEOUT_SECS:-60}"
 
-# [env] true = compara o nowcast com o target observado (oflMain.py
-# --verify) e acumula o resultado em data/output/<R>_<A>_verify.jsonl
+# [env] limiar de chuva (dBZ): abaixo dele o pixel não entra no optical
+# flow nem na extrapolação (oflMain.py --limiar-dbz). 36 dBZ (~6,5 mm/h)
+# deixa só os núcleos convectivos; <= -32 desliga (comportamento anterior)
+OFL_LIMIAR_CHUVA_DBZ="${OFL_LIMIAR_CHUVA_DBZ:-36}"
+
+# [env] true = verifica o nowcast (oflMain.py --verify: no modo operacional,
+# a previsão da passada anterior contra o volume mais novo) e acumula o
+# resultado em data/output/<R>_<A>_verify.jsonl
 OFL_VERIFY="${OFL_VERIFY:-false}"
 
 # quantos pares radar/alcance o ofl_run.sh processa ao mesmo tempo

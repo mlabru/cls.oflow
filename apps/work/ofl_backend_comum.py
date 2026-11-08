@@ -12,6 +12,8 @@ aqui, para que as saídas sejam diretamente comparáveis:
   - a relação Z-R (dBZ <-> mm/h);
   - a área do mapa (caixa geográfica em graus) e os metadados da grade;
   - as validações da entrada (campo todo inválido, ausência de chuva);
+  - o limiar de chuva (abaixo dele o pixel não entra no fluxo nem na
+    extrapolação);
   - o desenho e a gravação dos frames PNG (mesmo layout de mapa).
 
 Cada backend só implementa o que o torna diferente: o cálculo do
@@ -20,10 +22,16 @@ movimento e a extrapolação.
 contrato de um backend (ver oflMain.MDCT_MODULOS_BACKEND): o módulo expõe
 
     gera_nowcast(fnp_refletividade_dbz, ft_radar, fi_num_passos,
-                 fi_passo_minutos, fs_prefixo_saida) -> ResultadoNowcast
+                 fi_passo_minutos, fs_prefixo_saida, ff_limiar_dbz)
+        -> ResultadoNowcast
 
 grava <fs_prefixo_saida>_NN.png (um por passo) e devolve a previsão em
 dBZ e em mm/h -- ou None nas duas quando não há chuva para prever.
+
+2026.nov  mlabru  limiar de chuva configurável (aplica_limiar_de_chuva,
+                  CF_LIMIAR_CHUVA_DBZ_PADRAO = 36 dBZ): antes o "sem eco"
+                  (-32 dBZ) virava ~3,6e-4 mm/h > 0 e existe_chuva() nunca
+                  era falso.
 
 2026.out  mlabru  extraído dos três backends (código antes triplicado)
 """
@@ -51,6 +59,13 @@ import work.ofl_mapa as om
 # (Z em mm^6/m^3, R em mm/h). Os três backends usam os mesmos valores.
 CF_ZR_A = 200.0
 CF_ZR_B = 1.6
+
+# limiar de chuva padrão (dBZ): abaixo dele o pixel é "sem chuva" antes do
+# optical flow e da extrapolação. 36 dBZ (~6,5 mm/h em Marshall-Palmer)
+# deixa só os núcleos convectivos. Configurável: oflMain --limiar-dbz /
+# OFL_LIMIAR_CHUVA_DBZ. Um valor <= -32 (o "sem eco" dos CAPPIs) desliga o
+# limiar -- comportamento anterior a 2026.nov.
+CF_LIMIAR_CHUVA_DBZ_PADRAO = 36.0
 
 # quilômetros por grau de latitude (aproximação esférica). Um grau de
 # longitude vale isso vezes cos(latitude).
@@ -192,6 +207,38 @@ def valida_refletividade(fnp_refletividade_dbz: np.ndarray) -> None:
 
     if not np.isfinite(fnp_refletividade_dbz).any():
         raise ValueError("Todos os valores do campo de refletividade são não finitos.")
+
+# -------------------------------------------------------------------------------------
+def aplica_limiar_de_chuva(fnp_refletividade_dbz: np.ndarray, ff_limiar_dbz: float) -> np.ndarray:
+    """
+    marca como "sem chuva" (NaN) todo pixel abaixo do limiar.
+
+    NaN já é o "sem dado" (fora da cobertura): os dois viram 0 mm/h em
+    substitui_invalidos_por_zero, e 0 de brilho no optical flow do OpenCV.
+    Sem limiar, o fundo "sem eco" (-32 dBZ) virava ~3,6e-4 mm/h: existe_chuva()
+    nunca era falso e o ruído fraco entrava na estimativa de movimento.
+
+    chame DEPOIS de valida_refletividade: um campo sem nenhum pixel acima
+    do limiar é "sem chuva" (previsão None), não "entrada inválida".
+
+    :param fnp_refletividade_dbz: refletividade em dBZ (qualquer shape)
+    :param ff_limiar_dbz: limiar em dBZ (ex.: CF_LIMIAR_CHUVA_DBZ_PADRAO)
+
+    :returns: cópia (mesmo dtype se já for float; senão float64) com NaN
+              abaixo do limiar
+    """
+    # mantém o float32 dos CAPPIs: com o limiar desligado (<= -32 dBZ) as
+    # contas seguintes ficam idênticas às de antes do limiar
+    ldt_tipo = np.result_type(np.asarray(fnp_refletividade_dbz).dtype, np.float32)
+    lnp_dbz = np.array(fnp_refletividade_dbz, dtype=ldt_tipo)
+
+    # NaN < x é False: NaN continua NaN
+    with np.errstate(invalid="ignore"):
+        lnp_dbz[lnp_dbz < ff_limiar_dbz] = np.nan
+
+    M_LOG.info(f"[+] limiar de chuva: {ff_limiar_dbz:g} dBZ.")
+
+    return lnp_dbz
 
 # -------------------------------------------------------------------------------------
 def substitui_invalidos_por_zero(fnp_chuva_mm_h: np.ndarray) -> np.ndarray:
