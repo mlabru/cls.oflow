@@ -30,7 +30,8 @@ pytestmark = pytest.mark.skipif(shutil.which("bash") is None, reason="bash ausen
 # variáveis impressas após o source
 CLST_VARS = ("OFL_LIB_DIR", "OFL_PATH", "OFL_CATALOG_DB", "OFL_CAPPI_DIR",
              "OFL_AGE_MAX_SECS", "OFL_TIMEOUT_SECS", "OFL_VERIFY", "OFL_MAPA_CACHE",
-             "OFL_VENV", "OFL_DB_TIMEOUT_MS", "OFL_LIMIAR_CHUVA_DBZ")
+             "OFL_VENV", "OFL_DB_TIMEOUT_MS", "OFL_LIMIAR_CHUVA_DBZ",
+             "OFL_OPENCV_PARES_FLUXO")
 
 # < helpers >----------------------------------------------------------------------------
 
@@ -78,6 +79,7 @@ def test_defaults_de_producao():
     assert "10000" == ldct["OFL_DB_TIMEOUT_MS"]
     assert "false" == ldct["OFL_VERIFY"]
     assert "36" == ldct["OFL_LIMIAR_CHUVA_DBZ"]
+    assert "3" == ldct["OFL_OPENCV_PARES_FLUXO"]
     assert "/home/fulano/Public/oflw/data/cache/mapa" == ldct["OFL_MAPA_CACHE"]
     # mesmo virtualenv do 27.nowcast
     assert "/home/fulano/.venv" == ldct["OFL_VENV"]

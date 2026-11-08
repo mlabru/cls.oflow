@@ -14,6 +14,8 @@
 # OFL_AGE_MAX_SECS, OFL_TIMEOUT_SECS e OFL_VERIFY são usados pelo ambiente
 # de teste (21.mvol/04.dvl/tst_env/tst_setup.sh). Não renomear.
 #
+# 2026.nov  mlabru  OFL_OPENCV_PARES_FLUXO (média do movimento do opencv)
+#
 # 2026.nov  mlabru  OFL_LIMIAR_CHUVA_DBZ (limiar de chuva, padrão 36 dBZ)
 #
 # 2026.nov  mlabru  OFL_SAIDA_SEM_SERIE_VALIDA (modo operacional do oflMain.py)
@@ -122,6 +124,12 @@ OFL_TIMEOUT_SECS="${OFL_TIMEOUT_SECS:-60}"
 # flow nem na extrapolação (oflMain.py --limiar-dbz). 36 dBZ (~6,5 mm/h)
 # deixa só os núcleos convectivos; <= -32 desliga (comportamento anterior)
 OFL_LIMIAR_CHUVA_DBZ="${OFL_LIMIAR_CHUVA_DBZ:-36}"
+
+# [env] backend opencv: quantos pares de frames consecutivos entram na média
+# (ponderada 1:2:3, o mais recente pesa mais) do movimento. 3 = todos os
+# pares das 4 entradas; 1 = só o último par (comportamento até 2026.nov).
+# Exportada: o oflMain.py e os processos dos backends a herdam.
+export OFL_OPENCV_PARES_FLUXO="${OFL_OPENCV_PARES_FLUXO:-3}"
 
 # [env] true = verifica o nowcast (oflMain.py --verify: no modo operacional,
 # as previsões das passadas anteriores, leads +1..+6, contra o volume mais

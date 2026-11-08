@@ -7,8 +7,9 @@ ofl_opencv
 
 backend de nowcast que usa só o OpenCV (sem biblioteca de nowcasting):
 
-  1. calcula o movimento (optical flow denso de Farnebäck) entre os dois
-     últimos frames observados;
+  1. calcula o movimento (optical flow denso de Farnebäck) em cada par de
+     frames consecutivos (1->2, 2->3, 3->4) e tira a média ponderada, com
+     peso maior no par mais recente (1:2:3) -- um par só é ruidoso;
   2. preenche o movimento fora do eco (onde o Farnebäck não vê nada e
      devolve ~0) com a média ponderada do movimento do eco vizinho;
   3. empurra o último frame ao longo desse movimento, 1, 2, ... N passos
@@ -18,6 +19,14 @@ backend de nowcast que usa só o OpenCV (sem biblioteca de nowcasting):
 
 serve de referência simples para comparar com pysteps e rainymotion. O
 contrato (gera_nowcast) e as peças comuns estão em ofl_backend_comum.
+
+2026.nov  mlabru  movimento = média ponderada (1:2:3, o mais recente pesa
+                  mais) dos pares consecutivos de frames (calcula_fluxo_medio),
+                  não só do último par. Número de pares configurável
+                  (OFL_OPENCV_PARES_FLUXO, padrão 3; 1 = só o último par,
+                  idêntico a antes). Sintético, CSI36 em +60 min, 30 casos:
+                  posição com ruído (σ = 1 px) 0,25 -> 0,47; eco em curva
+                  (15°/passo) 0,05 -> 0,03; eco acelerando 0,23 -> 0,17.
 
 2026.nov  mlabru  advecção semi-Lagrangiana (calcula_origens_por_passo) e
                   fluxo preenchido fora do eco (preenche_fluxo_fora_do_eco).
@@ -47,6 +56,7 @@ contrato (gera_nowcast) e as peças comuns estão em ofl_backend_comum.
 
 # python library
 import logging
+import os
 
 # numPy
 import numpy as np
@@ -77,6 +87,13 @@ CF_FARNEBACK_POLY_SIGMA = 1.5
 # Escala fixa = o mesmo eco tem o mesmo tom de cinza nos dois frames.
 CF_DBZ_MIN = 0.0
 CF_DBZ_MAX = 60.0
+
+# quantos pares de frames consecutivos (os mais recentes) entram na média
+# do movimento: 3 = todos os pares das 4 entradas; 1 = só o último par.
+# Sobreponível pela variável de ambiente OFL_OPENCV_PARES_FLUXO (ofl_cfg.sh;
+# os processos dos backends a herdam do oflMain.py)
+CI_NUM_PARES_FLUXO = 3
+CS_ENV_NUM_PARES_FLUXO = "OFL_OPENCV_PARES_FLUXO"
 
 # preenchimento do fluxo fora do eco: desvio-padrão (pixels) da média
 # gaussiana ponderada pela máscara de eco. Grande o bastante para cobrir o
@@ -205,6 +222,72 @@ def preenche_fluxo_fora_do_eco(fnp_fluxo: np.ndarray, fnp_mascara_eco: np.ndarra
     return lnp_preenchido
 
 # -------------------------------------------------------------------------------------
+def num_pares_fluxo_configurado() -> int:
+    """
+    número de pares da média do movimento: OFL_OPENCV_PARES_FLUXO, se for
+    um inteiro >= 1; senão CI_NUM_PARES_FLUXO (com aviso, se inválido).
+    """
+    ls_valor = os.environ.get(CS_ENV_NUM_PARES_FLUXO)
+
+    if ls_valor is None:
+        return CI_NUM_PARES_FLUXO
+
+    try:
+        li_num_pares = int(ls_valor)
+
+    except ValueError:
+        li_num_pares = 0
+
+    if li_num_pares < 1:
+        M_LOG.warning(f"[!] {CS_ENV_NUM_PARES_FLUXO}={ls_valor!r} inválido; "
+                      f"usando {CI_NUM_PARES_FLUXO}.")
+        return CI_NUM_PARES_FLUXO
+
+    return li_num_pares
+
+# -------------------------------------------------------------------------------------
+def calcula_fluxo_medio(fnp_refletividade_dbz: np.ndarray,
+                        fi_num_pares: int=CI_NUM_PARES_FLUXO) -> np.ndarray:
+    """
+    movimento por passo estimado com vários pares de frames consecutivos
+    (os fi_num_pares mais recentes), e não só com o último: o fluxo de um
+    par só carrega o ruído daquele par (eco que muda de forma, volume
+    ligeiramente fora do horário).
+
+    média PONDERADA: o par mais antigo pesa 1, o seguinte 2, ... o mais
+    recente pesa fi_num_pares -- uma média simples atrasaria demais quando
+    o eco curva ou acelera. Em cada pixel só entram os pares que viram eco
+    ali (máscara de eco de cada par); depois o fluxo médio é preenchido
+    fora do eco (preenche_fluxo_fora_do_eco, com a união das máscaras).
+
+    :param fnp_refletividade_dbz: sequência (frames, linhas, colunas) em
+                                  dBZ, do mais antigo para o mais novo
+    :param fi_num_pares: no máximo quantos pares usar (1 = só o último)
+
+    :returns: fluxo (linhas, colunas, 2), float32
+    """
+    li_num_frames = fnp_refletividade_dbz.shape[0]
+    li_primeiro = max(0, li_num_frames - 1 - fi_num_pares)
+
+    lnp_soma = np.zeros(fnp_refletividade_dbz.shape[1:] + (2,), dtype=np.float64)
+    lnp_soma_pesos = np.zeros(fnp_refletividade_dbz.shape[1:], dtype=np.float64)
+
+    for li_peso, li_frame in enumerate(range(li_primeiro, li_num_frames - 1), start=1):
+        lnp_anterior = fnp_refletividade_dbz[li_frame]
+        lnp_seguinte = fnp_refletividade_dbz[li_frame + 1]
+
+        lnp_fluxo_par = calcula_fluxo_optico(lnp_anterior, lnp_seguinte)
+        lnp_peso_par = li_peso * monta_mascara_de_eco(lnp_anterior, lnp_seguinte)
+
+        lnp_soma += lnp_fluxo_par * lnp_peso_par[..., None]
+        lnp_soma_pesos += lnp_peso_par
+
+    lnp_mascara_eco = lnp_soma_pesos > 0
+    lnp_divisor = np.where(lnp_mascara_eco, lnp_soma_pesos, 1.0)[..., None]
+
+    return preenche_fluxo_fora_do_eco(lnp_soma / lnp_divisor, lnp_mascara_eco)
+
+# -------------------------------------------------------------------------------------
 def calcula_origens_por_passo(fnp_fluxo: np.ndarray, fi_num_passos: int) -> list:
     """
     retrotrajetórias semi-Lagrangianas: para cada pixel de destino, DE ONDE
@@ -317,14 +400,14 @@ def gera_nowcast(fnp_refletividade_dbz: np.ndarray, ft_radar: obc.GeometriaRadar
                  fs_prefixo_saida: str="nowcast",
                  ff_limiar_dbz: float=obc.CF_LIMIAR_CHUVA_DBZ_PADRAO) -> obc.ResultadoNowcast:
     """
-    nowcast por optical flow de Farnebäck + advecção linear.
+    nowcast por optical flow de Farnebäck + advecção semi-Lagrangiana.
 
     fluxo:
       1. prepara e valida a entrada (frame único vira sequência) e aplica
          o limiar de chuva;
       2. converte dBZ -> mm/h; sem chuva, devolve previsão vazia (None);
-      3. calcula o movimento entre os dois últimos frames (em dBZ) e o
-         preenche fora do eco;
+      3. calcula o movimento (em dBZ) como a média ponderada dos pares de
+         frames consecutivos e o preenche fora do eco;
       4. extrapola o último frame (em mm/h) fi_num_passos adiante, pelas
          retrotrajetórias semi-Lagrangianas;
       5. converte a previsão para dBZ e grava um PNG por passo.
@@ -358,13 +441,10 @@ def gera_nowcast(fnp_refletividade_dbz: np.ndarray, ft_radar: obc.GeometriaRadar
     if not obc.existe_chuva(lnp_chuva_mm_h):
         return obc.ResultadoNowcast(None, None, ldct_metadados)
 
-    # 3. movimento entre os dois últimos frames, sobre o dBZ já com o
-    #    limiar (ver converte_dbz_para_imagem_cinza), não sobre o mm/h
-    lnp_fluxo = calcula_fluxo_optico(lnp_refletividade[-2], lnp_refletividade[-1])
-
-    # fora do eco o Farnebäck não vê movimento: vale o do eco vizinho
-    lnp_mascara_eco = monta_mascara_de_eco(lnp_refletividade[-2], lnp_refletividade[-1])
-    lnp_fluxo = preenche_fluxo_fora_do_eco(lnp_fluxo, lnp_mascara_eco)
+    # 3. movimento médio dos pares de frames, sobre o dBZ já com o limiar
+    #    (ver converte_dbz_para_imagem_cinza), não sobre o mm/h; fora do eco
+    #    vale o do eco vizinho
+    lnp_fluxo = calcula_fluxo_medio(lnp_refletividade, num_pares_fluxo_configurado())
     M_LOG.info("[✓] Campo de movimento (Farnebäck) estimado.")
 
     # 4. extrapolação a partir do último frame observado

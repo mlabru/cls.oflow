@@ -7,6 +7,9 @@ test_ofl_opencv
 testes unitários de ofl_opencv (conversões Z-R, preparo de imagem, optical
 flow de Farnebäck, advecção e o pipeline gera_nowcast)
 
+2026.nov  mlabru  fluxo médio ponderado dos pares (calcula_fluxo_medio,
+                  OFL_OPENCV_PARES_FLUXO).
+
 2026.nov  mlabru  advecção semi-Lagrangiana e fluxo preenchido fora do eco
                   (origens por passo, desloca_campo com origens).
 
@@ -110,6 +113,50 @@ def test_desloca_campo_valida_shape_das_origens():
 
     with pytest.raises(ValueError, match="incompatível"):
         nc.desloca_campo(np.zeros((4, 4)), lnp_origem, lnp_origem)
+
+# < calcula_fluxo_medio >----------------------------------------------------------------
+
+def _eco_gaussiano(fi_deslocamento_x: float) -> np.ndarray:
+    lnp_y, lnp_x = np.mgrid[0:64, 0:64]
+    return -32. + 77. * np.exp(-((lnp_x - 20. - fi_deslocamento_x) ** 2 +
+                                 (lnp_y - 32.) ** 2) / 50.)
+
+# -------------------------------------------------------------------------------------
+def test_fluxo_medio_com_um_par_e_o_fluxo_do_ultimo_par():
+    lnp_seq = np.stack([_eco_gaussiano(li * 3.0) for li in range(4)])
+
+    lnp_esperado = nc.preenche_fluxo_fora_do_eco(
+        nc.calcula_fluxo_optico(lnp_seq[-2], lnp_seq[-1]),
+        nc.monta_mascara_de_eco(lnp_seq[-2], lnp_seq[-1]))
+
+    # 1 par = comportamento anterior, exatamente
+    assert np.array_equal(lnp_esperado, nc.calcula_fluxo_medio(lnp_seq, 1))
+    # 2 frames = 1 par, qualquer que seja fi_num_pares
+    assert np.array_equal(lnp_esperado, nc.calcula_fluxo_medio(lnp_seq[-2:], 3))
+
+# -------------------------------------------------------------------------------------
+def test_fluxo_medio_pondera_1_2_3(monkeypatch):
+    # fluxo de cada par: 1, 2 e 3 px em x (do mais antigo ao mais recente)
+    llst_fluxos = [np.full((8, 8, 2), float(li)) for li in (1, 2, 3)]
+    monkeypatch.setattr(nc, "calcula_fluxo_optico", lambda fa, fb: llst_fluxos.pop(0))
+
+    lnp_seq = np.full((4, 8, 8), 40.0)
+
+    lnp_fluxo = nc.calcula_fluxo_medio(lnp_seq, 3)
+
+    # (1*1 + 2*2 + 3*3) / (1 + 2 + 3)
+    assert np.allclose(lnp_fluxo, 14.0 / 6.0)
+
+# -------------------------------------------------------------------------------------
+@pytest.mark.parametrize("fs_valor, fi_esperado", [(None, 3), ("1", 1), ("2", 2),
+                                                    ("0", 3), ("abc", 3)])
+def test_num_pares_fluxo_configurado(monkeypatch, fs_valor, fi_esperado):
+    if fs_valor is None:
+        monkeypatch.delenv("OFL_OPENCV_PARES_FLUXO", raising=False)
+    else:
+        monkeypatch.setenv("OFL_OPENCV_PARES_FLUXO", fs_valor)
+
+    assert fi_esperado == nc.num_pares_fluxo_configurado()
 
 # < calcula_origens_por_passo >----------------------------------------------------------
 
