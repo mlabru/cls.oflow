@@ -8,6 +8,8 @@ testes de ofl_run.sh/ofl_cron.sh: catálogo inacessível é erro (rc 1, nunca
 criado nem silenciado), catálogo sem pares gera aviso, e o ofl_cron.sh lê o
 ambiente local (ofl_env.sh) mesmo sob o ambiente mínimo do cron
 
+2026.nov  mlabru  executa_optical_flow passa --target ao oflMain.py
+
 2026.out  mlabru  GIF montado (mosaico) na rotação e no aviso de erro
 
 2026.out  mlabru  OFL_RUN_NO_MAIN (ofl_run.sh com main())
@@ -65,7 +67,7 @@ def _run(fpth_tmp: pathlib.Path, fpth_db: pathlib.Path, fpth_venv: pathlib.Path 
     lproc = subprocess.run(["bash", str(CS_ROOT / "ofl_run.sh")],
                            env=ldct_env, capture_output=True, text=True)
 
-    return lproc.returncode, (fpth_tmp / "ofl/logs/ofl_app.log").read_text()
+    return lproc.returncode, (fpth_tmp / "ofl/logs/ofl_main.log").read_text()
 
 # < testes >-----------------------------------------------------------------------------
 
@@ -170,6 +172,45 @@ def test_gera_gifs_com_falha_marca_backends_e_mosaico_e_rotaciona(tmp_path):
     assert b"anterior" == (lpth_out / "CGU_250_prv_mosaico.gif").read_bytes()
 
 # -------------------------------------------------------------------------------------
+def test_sem_asset_na_arvore_de_dados_usa_o_do_repositorio(tmp_path):
+    # árvore de dados nova, sem data/assets/no_cast.gif
+    ldct_env = {lk: lv for lk, lv in os.environ.items()
+                if not lk.startswith(("OFL_", "MET_"))}
+    ldct_env["OFL_PATH"] = str(tmp_path / "ofl")
+
+    ls_cmd = f'source "{CS_ROOT / "ofl_common.sh"}"; caminho_gif_sem_previsao'
+    lproc = subprocess.run(["bash", "-c", ls_cmd], env=ldct_env, capture_output=True, text=True)
+
+    assert 0 == lproc.returncode, lproc.stderr
+    lpth_gif = pathlib.Path(lproc.stdout.strip())
+    assert CS_ROOT / "data/assets/no_cast.gif" == lpth_gif
+    assert lpth_gif.is_file()
+
+# -------------------------------------------------------------------------------------
+def test_executa_optical_flow_passa_o_target_ao_oflmain(tmp_path):
+    # python3 falso no PATH: grava os argumentos recebidos e sai com 0. O
+    # oflMain.py tem de processar EXATAMENTE o target que vai para o marcador
+    lpth_bin = tmp_path / "bin"
+    lpth_bin.mkdir()
+    lpth_args = tmp_path / "args.txt"
+    lpth_py = lpth_bin / "python3"
+    lpth_py.write_text(f'#!/bin/sh\necho "$@" > "{lpth_args}"\nexit 0\n')
+    lpth_py.chmod(0o755)
+
+    ldct_env = {lk: lv for lk, lv in os.environ.items()
+                if not lk.startswith(("OFL_", "MET_"))}
+    ldct_env["OFL_PATH"] = str(tmp_path / "ofl")
+    ldct_env["PATH"] = f"{lpth_bin}:{ldct_env['PATH']}"
+
+    ls_cmd = (f'source "{CS_ROOT / "ofl_common.sh"}"; mkdir -p "$OFL_LOGS" "$OFL_OUT"; '
+              "executa_optical_flow CGU 250 CGU_250 1792419023")
+    lproc = subprocess.run(["bash", "-c", ls_cmd], env=ldct_env, capture_output=True, text=True)
+
+    assert 0 == lproc.returncode, lproc.stderr
+    llst_args = lpth_args.read_text().split()
+    assert "1792419023" == llst_args[llst_args.index("--target") + 1]
+
+# -------------------------------------------------------------------------------------
 def test_ativa_virtualenv(tmp_path):
     # venv falso: bin/activate põe bin/ (com um python3 falso) no início do PATH
     lpth_venv = tmp_path / "venv"
@@ -203,7 +244,7 @@ def test_cron_le_ofl_env_sob_ambiente_minimo(tmp_path):
     lpth_code.mkdir()
     for lpth in CS_ROOT.glob("ofl_*.sh"):
         shutil.copy(lpth, lpth_code)
-    shutil.copy(CS_ROOT / "met_common.sh", lpth_code)  # segue o symlink
+    shutil.copy(CS_ROOT / "cls_common.sh", lpth_code)  # segue o symlink
 
     lpth_db = _catalog(tmp_path / "catalog.db", [("CGU", 250, 1000)])
     (lpth_code / "ofl_env.sh").write_text(f"OFL_PATH={tmp_path / 'ofl'}\n"
@@ -216,7 +257,7 @@ def test_cron_le_ofl_env_sob_ambiente_minimo(tmp_path):
                            env={}, capture_output=True, text=True)
 
     assert 0 == lproc.returncode, lproc.stderr
-    ls_log = (tmp_path / "ofl/logs/ofl_app.log").read_text()
+    ls_log = (tmp_path / "ofl/logs/ofl_main.log").read_text()
     assert f"catálogo={lpth_db}" in ls_log
     assert "varredura concluída (1 pares)" in ls_log
 

@@ -21,6 +21,12 @@
 # inteira. Por isso todo caminho normal ("nada a fazer" incluído) termina
 # com "return 0".
 #
+# 2026.nov  mlabru  executa_optical_flow passa --target ao oflMain.py (o
+#                   marcador grava exatamente o target processado); sem
+#                   no_cast.gif em OFL_ASSETS, usa a cópia do repositório
+#                   (caminho_gif_sem_previsao); a lib
+#                   comum agora se chama cls_common.sh (era met_common.sh)
+#
 # 2026.out  mlabru  copia_gif_sem_previsao atômica (temporário + mv), para o
 #                   dashboard nunca ler um GIF pela metade
 # 2026.out  mlabru  rotação/aviso de "sem previsão" também no GIF montado
@@ -64,7 +70,7 @@
 # diretório deste arquivo (o OFL_LIB_DIR só existe depois do source abaixo)
 CS_DIRETORIO_COMMON="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-# configuração (também traz met_log/check_log_size do met_common.sh)
+# configuração (também traz met_log/check_log_size do cls_common.sh)
 # shellcheck source=ofl_cfg.sh
 source "${CS_DIRETORIO_COMMON}/ofl_cfg.sh"
 
@@ -72,7 +78,7 @@ source "${CS_DIRETORIO_COMMON}/ofl_cfg.sh"
 
 # -------------------------------------------------------------------------------------
 # grava uma mensagem em OFL_LOG_APP (e na tela), com data/hora UTC; rotaciona
-# os logs grandes demais (met_log, do met_common.sh)
+# os logs grandes demais (met_log, do cls_common.sh)
 #
 # uso: log "[info]: mensagem"   (níveis usados: [info], [warn], [error])
 #
@@ -344,11 +350,17 @@ acumula_verificacao()
 # roda o oflMain.py para o par. Saída em data/temp/<prefixo>/<backend>/.
 # retorna o código de saída do oflMain.py (0 = ao menos um backend concluiu)
 #
-# uso: executa_optical_flow <radar> <alcance> <prefixo>
+# o target é passado explicitamente (--target): o oflMain.py processa
+# EXATAMENTE a sequência cujo target vai para o marcador. Sem isso, uma
+# sequência catalogada entre a consulta do shell e a do Python era
+# processada com o marcador do target anterior (e reprocessada na passada
+# seguinte).
+#
+# uso: executa_optical_flow <radar> <alcance> <prefixo> <target>
 #
 executa_optical_flow()
 {
-    local ls_radar="$1" li_alcance="$2" ls_prefixo="$3"
+    local ls_radar="$1" li_alcance="$2" ls_prefixo="$3" ls_target="$4"
     local ls_diretorio_temporario="${OFL_TEMP}/${ls_prefixo}"
 
     log "[info]: calculando optical flow para ${ls_prefixo}..."
@@ -365,7 +377,7 @@ executa_optical_flow()
     local li_codigo_saida=0
     PYTHONPATH="${OFL_LIB_DIR}/apps" timeout "${OFL_TIMEOUT_SECS}" \
         python3 "${OFL_LIB_DIR}/apps/oflMain.py" \
-        -r "${ls_radar}" -a "${li_alcance}" \
+        -r "${ls_radar}" -a "${li_alcance}" --target "${ls_target}" \
         --catalog "${OFL_CATALOG_DB}" --cappi-dir "${OFL_CAPPI_DIR}" \
         -p "${ls_prefixo}" -s "${ls_diretorio_temporario}" "${larr_opcao_verify[@]}" \
         >> "${OFL_LOG_APP}" 2>> "${OFL_LOG_ERR}" || li_codigo_saida=$?
@@ -394,6 +406,27 @@ caminho_gif()
 } # caminho_gif
 
 # -------------------------------------------------------------------------------------
+# caminho do GIF de aviso "sem previsão": o de OFL_ASSETS (árvore de dados)
+# se existir; senão a cópia versionada no repositório (data/assets/), para
+# que uma árvore de dados nova (ex.: ~/Public/oflw) funcione sem instalação
+# manual do asset
+#
+# uso: caminho_gif_sem_previsao
+#
+caminho_gif_sem_previsao()
+{
+    local ls_gif_dados="${OFL_ASSETS}/${OFL_GIF_SEM_PREVISAO}"
+
+    if [ -f "${ls_gif_dados}" ]; then
+        echo "${ls_gif_dados}"
+        return 0
+    fi
+
+    echo "${OFL_LIB_DIR}/data/assets/${OFL_GIF_SEM_PREVISAO}"
+
+} # caminho_gif_sem_previsao
+
+# -------------------------------------------------------------------------------------
 # copia o GIF de aviso "sem previsão" para o destino, de forma atômica: copia
 # para um temporário oculto no mesmo diretório e renomeia (mv no mesmo
 # sistema de arquivos é um rename), para o dashboard (19.dash) nunca ler um
@@ -406,7 +439,7 @@ copia_gif_sem_previsao()
     local ls_temp
     ls_temp="$(dirname "$1")/.$(basename "$1").tmp"
 
-    cp "${OFL_ASSETS}/${OFL_GIF_SEM_PREVISAO}" "${ls_temp}" && mv -f "${ls_temp}" "$1"
+    cp "$(caminho_gif_sem_previsao)" "${ls_temp}" && mv -f "${ls_temp}" "$1"
 
 } # copia_gif_sem_previsao
 
@@ -572,7 +605,7 @@ processa_par_com_lock()
     fi
 
     local li_falhou=0
-    if ! executa_optical_flow "${ls_radar}" "${li_alcance}" "${ls_prefixo}"; then
+    if ! executa_optical_flow "${ls_radar}" "${li_alcance}" "${ls_prefixo}" "${ls_target}"; then
         li_falhou=1
     fi
 

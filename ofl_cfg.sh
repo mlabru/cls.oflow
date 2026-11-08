@@ -14,6 +14,9 @@
 # OFL_AGE_MAX_SECS, OFL_TIMEOUT_SECS e OFL_VERIFY são usados pelo ambiente
 # de teste (21.mvol/04.dvl/tst_env/tst_setup.sh). Não renomear.
 #
+# 2026.nov  mlabru  a lib comum agora se chama cls_common.sh (era
+#                   met_common.sh, que não está mais no repositório)
+#
 # 2026.out  mlabru  OFL_GIF_MOSAICO/OFL_GIFS_POR_PAR (GIF montado por par)
 #
 # 2026.out  mlabru  - normalização com 21.mvol/27.nowcast: cabeçalho comum,
@@ -38,7 +41,7 @@
 #
 # 2026.ago  mlabru  initial version (Bash/Linux)
 
-# depends on: bash, met_common.sh
+# depends on: bash, cls_common.sh
 # shellcheck shell=bash
 
 # < código >---------------------------------------------------------------------------
@@ -52,7 +55,7 @@ OFL_HOST=$(hostname)
 # < árvore de dados >------------------------------------------------------------------
 #
 #   ${OFL_PATH}/
-#     logs/               ofl_app.log, ofl_error.log
+#     logs/               ofl_main.log, ofl_main.err
 #     data/assets/        no_cast.gif (GIF de "sem previsão")
 #     data/output/        <R>_<A>_now_<backend>.gif, _prv_, <R>_<A>_verify.jsonl
 #     data/state/         locks e marcadores last_target_<R>_<A>
@@ -69,7 +72,7 @@ OFL_LOG_APP="${OFL_LOGS}/ofl_main.log"
 OFL_LOG_ERR="${OFL_LOGS}/ofl_main.err"
 
 # limite de tamanho de cada log (10 MB) antes de rotacionar. O nome
-# GI_LOG_MAX_SIZE é lido pelo check_log_size do met_common.sh: não renomear.
+# GI_LOG_MAX_SIZE é lido pelo check_log_size do cls_common.sh: não renomear.
 GI_LOG_MAX_SIZE=$((10 * 1024 * 1024))
 
 # subdiretórios de data/
@@ -142,9 +145,9 @@ OFL_GIF_SEM_PREVISAO="no_cast.gif"
 
 # < trava do ambiente de teste >-------------------------------------------------------
 
-# met_check_test_env, met_log e check_log_size (met_common.sh: symlink para
+# met_check_test_env, met_log e check_log_size (cls_common.sh: symlink para
 # 04.dvl/bash, compartilhado com 21.mrad, 21.mvol e 27.nowcast)
-source "${OFL_LIB_DIR}/met_common.sh"
+source "${OFL_LIB_DIR}/cls_common.sh"
 
 # com MET_ENV=test, nenhum destes caminhos pode apontar para fora de
 # MET_TST_ROOT -- um env.sh incompleto gravaria nos dados de produção. Roda
