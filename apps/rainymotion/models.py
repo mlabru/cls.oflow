@@ -523,7 +523,10 @@ def _fill_holes(of_instance, threshold=0):
 # calculate optical flow
 def _calculate_of(data_instance,
                   method="DIS",
-                  direction="forward"):
+                  direction="forward",
+                  dis_preset=None):
+    # [25.oflow] dis_preset: preset do cv2.DISOpticalFlow_create (None = o
+    # padrão do OpenCV, PRESET_FAST, como no upstream)
 
     # define frames order
     if direction == "forward":
@@ -539,7 +542,10 @@ def _calculate_of(data_instance,
     if method == "Farneback":
         of_instance = cv2.optflow.createOptFlow_Farneback()
     elif method == "DIS":
-        of_instance = cv2.DISOpticalFlow_create()
+        if dis_preset is None:
+            of_instance = cv2.DISOpticalFlow_create()
+        else:
+            of_instance = cv2.DISOpticalFlow_create(dis_preset)
     elif method == "DeepFlow":
         of_instance = cv2.optflow.createOptFlow_DeepFlow()
     elif method == "PCAFlow":
@@ -732,6 +738,9 @@ class Dense:
 
         self.interpolation = "idw"
 
+        # [25.oflow] preset do DIS (None = padrão do OpenCV, como no upstream)
+        self.dis_preset = None
+
     def run(self):
         """
         Run nowcasting calculations.
@@ -747,7 +756,8 @@ class Dense:
 
         # calculate optical flow
         of = _calculate_of(scaled_data, method=self.of_method,
-                           direction=self.direction)
+                           direction=self.direction,
+                           dis_preset=self.dis_preset)
 
         # advect pixels accordingly
         if self.advection == "constant-vector":
