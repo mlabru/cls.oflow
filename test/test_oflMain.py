@@ -416,7 +416,8 @@ def test_main_layout_nwc_passo_raio_e_verify(tmp_path, monkeypatch, desenhos):
     assert {"fi_num_passos", "ff_limiar_dbz"} == set(ldct_k)
     # passo de tempo vem da sequência (600 s -> 10 min), não mais 5 fixo, e
     # vai para o desenho dos frames
-    assert [("opencv", 10)] == [lt[:2] for lt in desenhos]
+    # (o painel de persistência é desenhado com o mesmo passo)
+    assert [("opencv", 10), ("persistencia", 10)] == sorted(lt[:2] for lt in desenhos)
     # raio do mapa vem da grade (6x6 a 1 km/px -> 3 km), não do alcance (400)
     assert 3.0 == lt_radar.raio_mapa_km
 
@@ -424,6 +425,8 @@ def test_main_layout_nwc_passo_raio_e_verify(tmp_path, monkeypatch, desenhos):
     assert 1 == ldct_v["lead"]
     assert "nwc400v2" == ldct_v["preset"]
     assert 1.0 == ldct_v["backends"]["opencv"]["limiares"]["36"]["csi"]
+    # o painel de persistência não é verificado como backend
+    assert ["opencv"] == list(ldct_v["backends"])
 
     # referencia.json, para o GIF montado do oflMakGIF
     ldct_r = __import__("json").loads((lpth_saida / "referencia.json").read_text())
@@ -431,6 +434,7 @@ def test_main_layout_nwc_passo_raio_e_verify(tmp_path, monkeypatch, desenhos):
     assert ltimestamps[4] == ldct_r["target"]
     assert 10 == ldct_r["timestep_min"]
     assert ["opencv"] == ldct_r["backends"]
+    assert ["persistencia", "opencv"] == ldct_r["paineis"]
     assert ("STI", 400) == (ldct_r["radar"], ldct_r["alcance"])
 
 # -------------------------------------------------------------------------------------
@@ -457,7 +461,10 @@ def test_main_prefix_nomeia_frames_e_previsao(tmp_path, monkeypatch, desenhos):
     assert 0 == no.main()
 
     # frames em <saida>/<backend>/<prefix>_NN.png; a verificação lê <prefix>.npy
-    assert [str(lpth_saida / "opencv" / "STI_400")] == [lt[2] for lt in desenhos]
+    assert {str(lpth_saida / "opencv" / "STI_400"),
+            str(lpth_saida / "persistencia" / "STI_400")} == {lt[2] for lt in desenhos}
+    # a persistência é só desenhada: sem .npy
+    assert not (lpth_saida / "persistencia" / "STI_400.npy").exists()
     assert (lpth_saida / "opencv" / "STI_400.npy").exists()
     assert (lpth_saida / "verify.json").exists()
 
@@ -516,6 +523,32 @@ def test_executa_backend_sem_previsao_nao_grava_npy(monkeypatch, tmp_path):
 
     assert ("opencv", True, None) == lresult
     assert not pathlib.Path(ls_prefix + ".npy").exists()
+
+# -------------------------------------------------------------------------------------
+def test_executa_backend_persistencia_desenha_sem_npy(tmp_path, desenhos):
+    lnp_refl = np.full((4, 6, 6), -32.0, dtype=np.float32)
+    lnp_refl[-1, 2:4, 2:4] = 45.0
+    ls_prefixo = str(tmp_path / "persistencia" / "x")
+
+    lresult = no.executa_backend(no.TarefaBackend(no.CS_PAINEL_PERSISTENCIA, lnp_refl,
+                                                  obc.GeometriaRadar(0., 0., 0., 3.),
+                                                  6, 10, ls_prefixo, 36.0))
+
+    assert lresult.sucesso, lresult.mensagem_erro
+    assert [("persistencia", 10, ls_prefixo, (6, 6, 6))] == desenhos
+    assert not pathlib.Path(f"{ls_prefixo}.npy").exists()
+
+# -------------------------------------------------------------------------------------
+def test_separa_resultados_dos_paineis(caplog):
+    llst = [no.ResultadoBackend("persistencia", False, "boom"),
+            no.ResultadoBackend("opencv", False, "x"),
+            no.ResultadoBackend("pysteps", True, None)]
+
+    llst_backends = no.separa_resultados_dos_paineis(llst)
+
+    # o painel não conta como backend (nem ok, nem falha); a falha é só avisada
+    assert ["opencv", "pysteps"] == [lt.nome_backend for lt in llst_backends]
+    assert "painel persistencia falhou: boom" in caplog.text
 
 # -------------------------------------------------------------------------------------
 def test_executa_backend_backend_desconhecido_retorna_tupla_falha():

@@ -27,6 +27,10 @@ metade.
 
 $ python oflMakGIF.py -i ./saida -s ./out -f nowcast.gif
 
+2026.nov  mlabru  painel de persistência (<saida>/persistencia/): entra só no
+                  GIF montado, sem GIF próprio; ordem dos painéis pela
+                  chave "paineis" do referencia.json.
+
 2026.out  mlabru  gravação atômica dos GIFs (grava_gif_atomico: temporário
                   + os.replace); feita aqui e não em util/utl_gifs, que é
                   compartilhado com o 23.goes.
@@ -76,6 +80,11 @@ CI_MINIMO_FRAMES = 3
 # horário de referência gravado pelo oflMain.py (CS_ARQUIVO_REFERENCIA)
 CS_NOME_MOSAICO = "mosaico"
 CS_ARQUIVO_REFERENCIA = "referencia.json"
+
+# painel de persistência (oflMain.CS_PAINEL_PERSISTENCIA): só aparece no GIF
+# montado. Sem GIF próprio, o shell não precisa de um slot a mais em
+# OFL_GIFS_POR_PAR.
+CS_PAINEL_PERSISTENCIA = "persistencia"
 
 # tamanho de cada painel (um por backend), faixa do carimbo no topo e
 # duração de cada frame do GIF montado
@@ -214,6 +223,10 @@ def gera_gifs_por_backend(flst_diretorios_backend: list, fpth_saida: pathlib.Pat
     for lpth_diretorio in flst_diretorios_backend:
         ls_nome_backend = lpth_diretorio.name
 
+        # a persistência só entra no GIF montado
+        if CS_PAINEL_PERSISTENCIA == ls_nome_backend:
+            continue
+
         lpth_gif = fpth_saida / nome_do_gif_do_backend(fs_nome_gif, ls_nome_backend)
 
         try:
@@ -280,14 +293,20 @@ def frames_por_passo(fpth_diretorio: pathlib.Path) -> dict:
 def ordena_backends(flst_diretorios_backend: list,
                     fdct_referencia: typing.Optional[dict]) -> list:
     """
-    ordem dos painéis: a dos backends executados (referencia.json), que
-    inclui os que falharam (viram painel vazio); sem referência, os
-    subdiretórios com PNG em ordem alfabética.
+    ordem dos painéis: a das tarefas executadas (referencia.json:
+    "paineis" -- persistência e backends --, ou "backends" num
+    referencia.json anterior a 2026.nov), que inclui as que falharam (viram
+    painel vazio); sem referência, os subdiretórios com PNG em ordem
+    alfabética.
 
-    :returns: nomes dos backends
+    :returns: nomes dos painéis
     """
-    if fdct_referencia and fdct_referencia.get("backends"):
-        return list(fdct_referencia["backends"])
+    if not fdct_referencia:
+        return [lpth_diretorio.name for lpth_diretorio in flst_diretorios_backend]
+
+    for ls_chave in ("paineis", "backends"):
+        if fdct_referencia.get(ls_chave):
+            return list(fdct_referencia[ls_chave])
 
     return [lpth_diretorio.name for lpth_diretorio in flst_diretorios_backend]
 

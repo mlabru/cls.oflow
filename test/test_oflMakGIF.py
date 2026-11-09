@@ -226,6 +226,47 @@ def test_ordena_backends_usa_referencia_e_senao_os_diretorios(tmp_path):
         llst_dirs, {"backends": ["pysteps", "rainymotion", "opencv"]})
 
 # -------------------------------------------------------------------------------------
+def test_ordena_backends_prefere_paineis(tmp_path):
+    ldct_ref = {"backends": ["opencv", "pysteps"],
+                "paineis": ["persistencia", "opencv", "pysteps"]}
+
+    assert ["persistencia", "opencv", "pysteps"] == ng.ordena_backends([], ldct_ref)
+
+# -------------------------------------------------------------------------------------
+def test_gera_gifs_persistencia_so_no_mosaico(monkeypatch, tmp_path):
+    lpth_base = tmp_path / "base"
+    _referencia(lpth_base, ["opencv"])
+
+    for ls_painel, lt_cor in (("persistencia", (0, 255, 0)), ("opencv", (0, 0, 255))):
+        for li_passo in (1, 2, 3):
+            _png(lpth_base / ls_painel / f"CGU_250_{li_passo:02d}.png", lt_cor)
+
+    ldct_ref = json.loads((lpth_base / ng.CS_ARQUIVO_REFERENCIA).read_text())
+    ldct_ref["paineis"] = ["persistencia", "opencv"]
+    (lpth_base / ng.CS_ARQUIVO_REFERENCIA).write_text(json.dumps(ldct_ref))
+
+    llst_calls = []
+    monkeypatch.setattr(ng, "gera_gif_do_diretorio",
+                        lambda fpth_in, fpth_out: llst_calls.append(fpth_in.name))
+
+    largs = types.SimpleNamespace(image=str(lpth_base), saida=str(tmp_path / "saida"),
+                                  fname="CGU_250_now.gif")
+    ng.gera_gifs(largs)
+
+    # sem CGU_250_now_persistencia.gif: o shell não tem slot para ele
+    assert ["opencv"] == llst_calls
+
+    # no mosaico, a persistência é o primeiro painel (verde)
+    with Image.open(tmp_path / "saida" / "CGU_250_now_mosaico.gif") as limg:
+        assert (2 * ng.CT_TAMANHO_PAINEL[0],
+                ng.CI_ALTURA_CARIMBO + ng.CT_TAMANHO_PAINEL[1]) == limg.size
+
+        limg_rgb = limg.convert("RGB")
+        li_y = ng.CI_ALTURA_CARIMBO + ng.CT_TAMANHO_PAINEL[1] // 2
+        assert limg_rgb.getpixel((ng.CT_TAMANHO_PAINEL[0] // 2, li_y))[1] > 200
+        assert limg_rgb.getpixel((3 * ng.CT_TAMANHO_PAINEL[0] // 2, li_y))[2] > 200
+
+# -------------------------------------------------------------------------------------
 def test_gera_gif_montado_paineis_lado_a_lado_e_backend_ausente(tmp_path):
     lpth_base = tmp_path / "base"
     # rainymotion falhou: está na referência, mas sem frames

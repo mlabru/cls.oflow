@@ -45,6 +45,10 @@ $ python oflMain.py --radar CGU --alcance 400 [--catalog catalog.db]
                                    [--historico-previsoes DIR]]
                     [--quality-max 0] [--target EPOCH] [--verify]
 
+2026.nov  mlabru  painel de persistência no mosaico (ofl_persistencia, uma
+                  tarefa a mais no Pool, só desenhada; referencia.json
+                  ganha "paineis").
+
 2026.nov  mlabru  os backends só calculam; os frames PNG são desenhados aqui
                   (executa_backend -> ofl_desenho), com a mesma paleta
                   para todos.
@@ -144,6 +148,16 @@ MDCT_MODULOS_BACKEND = {
     "pysteps": "work.ofl_pysteps",
     "rainymotion": "work.ofl_rainymotion",
     "opencv": "work.ofl_opencv",
+}
+
+# painéis extras do mosaico: nome -> módulo com o mesmo gera_nowcast(),
+# rodados e desenhados como um backend, mas fora da verificação, do
+# histórico e do código de saída. O nome casa com
+# oflMakGIF.CS_PAINEL_PERSISTENCIA (sem GIF próprio, só no mosaico).
+CS_PAINEL_PERSISTENCIA = "persistencia"
+
+MDCT_MODULOS_PAINEL = {
+    CS_PAINEL_PERSISTENCIA: "work.ofl_persistencia",
 }
 
 # número de passos previstos por backend (6 x 10 min = 1 hora)
@@ -262,10 +276,12 @@ def executa_backend(ft_tarefa: TarefaBackend) -> ResultadoBackend:
     ls_nome_backend = ft_tarefa.nome_backend
 
     try:
-        if ls_nome_backend not in MDCT_MODULOS_BACKEND:
+        ls_modulo = MDCT_MODULOS_BACKEND.get(ls_nome_backend,
+                                             MDCT_MODULOS_PAINEL.get(ls_nome_backend))
+        if ls_modulo is None:
             raise ValueError(f"backend desconhecido: {ls_nome_backend}")
 
-        lmodulo_backend = importlib.import_module(MDCT_MODULOS_BACKEND[ls_nome_backend])
+        lmodulo_backend = importlib.import_module(ls_modulo)
 
         # diretório <saida>/<backend>/
         pathlib.Path(ft_tarefa.prefixo_saida).parent.mkdir(parents=True, exist_ok=True)
@@ -274,7 +290,10 @@ def executa_backend(ft_tarefa: TarefaBackend) -> ResultadoBackend:
                                                   fi_num_passos=ft_tarefa.num_passos,
                                                   ff_limiar_dbz=ft_tarefa.limiar_dbz)
 
-        _grava_previsao(lresultado.previsao_dbz, ft_tarefa.prefixo_saida)
+        # só os backends são verificados/guardados; um painel só é desenhado
+        if ls_nome_backend in MDCT_MODULOS_BACKEND:
+            _grava_previsao(lresultado.previsao_dbz, ft_tarefa.prefixo_saida)
+
         _desenha_previsao(lresultado.previsao_dbz, ft_tarefa)
 
         return ResultadoBackend(ls_nome_backend, True, None)
@@ -522,15 +541,17 @@ def calcula_passo_minutos(flst_timestamps: list) -> int:
 def monta_tarefas(fargs: argparse.Namespace, fnp_pilha_dbz: np.ndarray,
                   ft_radar: obc.GeometriaRadar, fi_passo_minutos: int) -> list:
     """
-    passo 4a: uma tarefa por backend disponível. Entradas idênticas; saída
-    de cada um no seu subdiretório <saida>/<backend>/, para que frames de
-    backends diferentes nunca se misturem no mesmo GIF.
+    passo 4a: uma tarefa por backend disponível, mais o painel de
+    persistência (o primeiro). Entradas idênticas; saída de cada um no seu
+    subdiretório <saida>/<nome>/, para que frames de backends diferentes
+    nunca se misturem no mesmo GIF.
 
     :returns: lista de TarefaBackend
     """
     llst_tarefas = []
 
-    for ls_nome_backend in MLST_BACKENDS_DISPONIVEIS:
+    # persistência primeiro: é o painel mais à esquerda do mosaico
+    for ls_nome_backend in [CS_PAINEL_PERSISTENCIA] + MLST_BACKENDS_DISPONIVEIS:
         lpth_prefixo = pathlib.Path(fargs.saida) / ls_nome_backend / fargs.prefix
 
         llst_tarefas.append(TarefaBackend(nome_backend=ls_nome_backend,
@@ -558,6 +579,29 @@ def executa_backends_em_paralelo(flst_tarefas: list) -> list:
 
     with mp.Pool(processes=len(flst_tarefas)) as lpool:
         return lpool.map(executa_backend, flst_tarefas)
+
+# -------------------------------------------------------------------------------------
+def separa_resultados_dos_paineis(flst_resultados: list) -> list:
+    """
+    tira da lista os painéis extras (persistência): falha num deles só é
+    avisada, nunca conta como backend (nem com sucesso, nem com falha).
+
+    :param flst_resultados: lista de ResultadoBackend (backends e painéis)
+
+    :returns: só os resultados dos backends
+    """
+    llst_backends = []
+
+    for lt_resultado in flst_resultados:
+        if lt_resultado.nome_backend not in MDCT_MODULOS_PAINEL:
+            llst_backends.append(lt_resultado)
+            continue
+
+        if not lt_resultado.sucesso:
+            M_LOG.warning(f"[!] painel {lt_resultado.nome_backend} falhou: "
+                          f"{lt_resultado.mensagem_erro}")
+
+    return llst_backends
 
 # -------------------------------------------------------------------------------------
 def registra_resultados(flst_resultados: list) -> list:
@@ -596,7 +640,10 @@ def grava_referencia(fargs: argparse.Namespace, fdct_sequencia: dict,
 
     :returns: o conteúdo gravado (também guardado no histórico de previsões)
     """
-    llst_backends = [lt_tarefa.nome_backend for lt_tarefa in flst_tarefas]
+    # "paineis": todas as tarefas, na ordem do mosaico; "backends": só os
+    # backends (verificação/histórico)
+    llst_paineis = [lt_tarefa.nome_backend for lt_tarefa in flst_tarefas]
+    llst_backends = [ls_nome for ls_nome in llst_paineis if ls_nome in MDCT_MODULOS_BACKEND]
 
     ls_modo = "sequencia"
     if fargs.operacional:
@@ -611,7 +658,8 @@ def grava_referencia(fargs: argparse.Namespace, fdct_sequencia: dict,
                        "target": fdct_sequencia["target"],
                        "timestep_min": fi_passo_minutos,
                        "num_passos": CI_NUM_PASSOS_PREVISAO,
-                       "backends": llst_backends}
+                       "backends": llst_backends,
+                       "paineis": llst_paineis}
 
     lpth_json = pathlib.Path(fargs.saida) / CS_ARQUIVO_REFERENCIA
 
@@ -911,7 +959,7 @@ def main() -> int:
     ldct_referencia = grava_referencia(largs, ldct_sequencia, li_passo_minutos, llst_tarefas)
 
     llst_resultados = executa_backends_em_paralelo(llst_tarefas)
-    llst_backends_ok = registra_resultados(llst_resultados)
+    llst_backends_ok = registra_resultados(separa_resultados_dos_paineis(llst_resultados))
 
     # 5. verificação
     if largs.verify and largs.operacional:
