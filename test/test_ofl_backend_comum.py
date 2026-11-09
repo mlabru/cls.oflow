@@ -5,15 +5,14 @@ Copyright (c) 1995-2026, Instituto de Controle do Espaço Aéreo
 
 test_ofl_backend_comum
 testes unitários das peças compartilhadas pelos backends (conversões Z-R,
-preparo/validação da entrada, caixa geográfica, metadados e gravação dos
-frames)
+preparo/validação da entrada, caixa geográfica e metadados; o desenho dos
+frames está em test_ofl_desenho)
+
+2026.nov  mlabru  testes do desenho movidos para test_ofl_desenho
 
 2026.out  mlabru  initial version (Linux/Python)
 """
 # < imports >----------------------------------------------------------------------------
-
-# python library
-import pathlib
 
 # numPy
 import numpy as np
@@ -137,35 +136,5 @@ def test_metadados_descrevem_a_grade(ft_radar):
     assert (30, 20) == (ldct["xsize"], ldct["ysize"])
     assert (obc.CF_ZR_A, obc.CF_ZR_B) == (ldct["zr_a"], ldct["zr_b"])
     assert np.isclose(ldct["xpixelsize"] * 30, ldct["x2"] - ldct["x1"])
-
-# < frames >-----------------------------------------------------------------------------
-
-def test_esconde_valores_baixos_nao_altera_o_original():
-    lnp = np.array([[5., 10., 40.]])
-
-    lnp_exibido = obc.esconde_valores_baixos(lnp)
-
-    assert np.isnan(lnp_exibido[0, 0])
-    assert [10., 40.] == lnp_exibido[0, 1:].tolist()
-    assert 5. == lnp[0, 0]
-
-# -------------------------------------------------------------------------------------
-def test_salva_frames_grava_um_png_por_passo_com_funcao_de_desenho(ft_radar, tmp_path):
-    lnp_previsao = np.full((2, 10, 10), 30.0)
-    ldct_meta = obc.monta_metadados(ft_radar, lnp_previsao)
-    ls_prefixo = str(tmp_path / "nowcast")
-    llst_titulos = []
-
-    def _desenha(fax, fnp, fdct, ft_caixa, fs_titulo):
-        llst_titulos.append(fs_titulo)
-        return obc.desenha_campo_com_imshow(fax, fnp, fdct, ft_caixa, fs_titulo)
-
-    obc.salva_frames_da_previsao(lnp_previsao, ft_radar, ldct_meta, "teste", 10, ls_prefixo,
-                                 ff_desenha_campo=_desenha)
-
-    assert pathlib.Path(f"{ls_prefixo}_01.png").exists()
-    assert pathlib.Path(f"{ls_prefixo}_02.png").exists()
-    assert ["Nowcast +10 min (Raio 240km) [teste]",
-            "Nowcast +20 min (Raio 240km) [teste]"] == llst_titulos
 
 # < the end >----------------------------------------------------------------------------

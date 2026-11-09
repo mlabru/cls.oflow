@@ -20,9 +20,6 @@ flow de Farnebäck, advecção e o pipeline gera_nowcast)
 """
 # < imports >----------------------------------------------------------------------------
 
-# python library
-import pathlib
-
 # numPy
 import numpy as np
 
@@ -253,7 +250,7 @@ def test_gera_nowcast_todos_valores_nao_finitos_levanta_valueerror(ft_radar):
     lnp_refl = np.full((2, 20, 20), np.nan)
 
     with pytest.raises(ValueError, match="não finitos"):
-        nc.gera_nowcast(lnp_refl, ft_radar, fi_num_passos=2, fs_prefixo_saida="x")
+        nc.gera_nowcast(lnp_refl, ft_radar, fi_num_passos=2)
 
 # -------------------------------------------------------------------------------------
 def test_gera_nowcast_sem_chuva_retorna_none(ft_radar):
@@ -261,7 +258,7 @@ def test_gera_nowcast_sem_chuva_retorna_none(ft_radar):
     # (float64), zerando R.max() exatamente e disparando o guard de "sem chuva"
     lnp_refl = np.full((2, 20, 20), -4000.0)
 
-    lz_f, lr_f, ldct_meta = nc.gera_nowcast(lnp_refl, ft_radar, fi_num_passos=2, fs_prefixo_saida="x")
+    lz_f, lr_f, ldct_meta = nc.gera_nowcast(lnp_refl, ft_radar, fi_num_passos=2)
 
     assert lz_f is None
     assert lr_f is None
@@ -270,17 +267,12 @@ def test_gera_nowcast_sem_chuva_retorna_none(ft_radar):
 # -------------------------------------------------------------------------------------
 def test_gera_nowcast_um_unico_frame_duplica_e_gera_previsao(ft_radar, tmp_path, caplog):
     lnp_refl = np.random.default_rng(3).uniform(20, 45, size=(20, 20))
-    ls_prefix = str(tmp_path / "nowcast")
 
-    lz_f, lr_f, ldct_meta = nc.gera_nowcast(lnp_refl, ft_radar, fi_num_passos=3,
-                                            fs_prefixo_saida=ls_prefix)
+    lz_f, lr_f, ldct_meta = nc.gera_nowcast(lnp_refl, ft_radar, fi_num_passos=3)
 
     assert (3, 20, 20) == lz_f.shape
     assert (3, 20, 20) == lr_f.shape
     assert np.all(lr_f >= 0.)
-
-    for li in range(1, 4):
-        assert pathlib.Path(f"{ls_prefix}_{li:02d}.png").exists()
 
 # -------------------------------------------------------------------------------------
 def test_gera_nowcast_sequencia_gera_previsao_com_movimento(ft_radar, tmp_path):
@@ -291,9 +283,8 @@ def test_gera_nowcast_sequencia_gera_previsao_com_movimento(ft_radar, tmp_path):
     lnp_shifted = np.roll(lnp_base, shift=2, axis=1)
     lnp_refl = np.stack([lnp_base, lnp_shifted])
 
-    ls_prefix = str(tmp_path / "nowcast")
 
-    lz_f, lr_f, _ = nc.gera_nowcast(lnp_refl, ft_radar, fi_num_passos=2, fs_prefixo_saida=ls_prefix)
+    lz_f, lr_f, _ = nc.gera_nowcast(lnp_refl, ft_radar, fi_num_passos=2)
 
     assert (2, 30, 30) == lz_f.shape
     assert np.isfinite(lz_f).any()
@@ -304,15 +295,13 @@ def test_gera_nowcast_eco_abaixo_do_limiar_e_sem_chuva(ft_radar, tmp_path):
     lnp_refl = np.full((2, 20, 20), -32.0)
     lnp_refl[:, 5:10, 5:10] = 30.0
 
-    lz_f, lr_f, _ = nc.gera_nowcast(lnp_refl, ft_radar, fi_num_passos=2,
-                                    fs_prefixo_saida=str(tmp_path / "x"))
+    lz_f, lr_f, _ = nc.gera_nowcast(lnp_refl, ft_radar, fi_num_passos=2)
 
     assert lz_f is None
     assert lr_f is None
 
     # limiar desligado (-32): o mesmo eco é previsto
-    lz_f, _, _ = nc.gera_nowcast(lnp_refl, ft_radar, fi_num_passos=2,
-                                 fs_prefixo_saida=str(tmp_path / "x"), ff_limiar_dbz=-32.0)
+    lz_f, _, _ = nc.gera_nowcast(lnp_refl, ft_radar, fi_num_passos=2, ff_limiar_dbz=-32.0)
 
     assert (2, 20, 20) == lz_f.shape
 
@@ -330,8 +319,7 @@ def test_gera_nowcast_eco_em_translacao_mantem_o_acerto_no_horizonte(ft_radar, t
 
     lnp_refl = np.stack([_eco(li) for li in range(4)])
 
-    lz_f, _, _ = nc.gera_nowcast(lnp_refl, ft_radar, fi_num_passos=6,
-                                 fs_prefixo_saida=str(tmp_path / "x"))
+    lz_f, _, _ = nc.gera_nowcast(lnp_refl, ft_radar, fi_num_passos=6)
 
     lnp_previsto = lz_f[-1] >= 36.0
     lnp_observado = _eco(3 + 6) >= 36.0

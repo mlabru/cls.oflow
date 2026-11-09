@@ -20,6 +20,8 @@ backend de nowcast que usa só o OpenCV (sem biblioteca de nowcasting):
 serve de referência simples para comparar com pysteps e rainymotion. O
 contrato (gera_nowcast) e as peças comuns estão em ofl_backend_comum.
 
+2026.nov  mlabru  não desenha mais os frames (ofl_desenho, no oflMain).
+
 2026.nov  mlabru  movimento = média ponderada (1:2:3, o mais recente pesa
                   mais) dos pares consecutivos de frames (calcula_fluxo_medio),
                   não só do último par. Número de pares configurável
@@ -68,9 +70,6 @@ import cv2
 import work.ofl_backend_comum as obc
 
 # < constants >--------------------------------------------------------------------------
-
-# nome do backend (título dos frames)
-CS_NOME_BACKEND = "opencv"
 
 # parâmetros do optical flow de Farnebäck (mesmos valores usados no pipeline
 # 27.nowcast -- apps/nwcInterpolate.py:CDCT_FARNEBACK -- para consistência entre projetos)
@@ -396,8 +395,7 @@ def extrapola_chuva(fnp_chuva_atual_mm_h: np.ndarray, fnp_fluxo: np.ndarray,
 
 # -------------------------------------------------------------------------------------
 def gera_nowcast(fnp_refletividade_dbz: np.ndarray, ft_radar: obc.GeometriaRadar,
-                 fi_num_passos: int=6, fi_passo_minutos: int=10,
-                 fs_prefixo_saida: str="nowcast",
+                 fi_num_passos: int=6,
                  ff_limiar_dbz: float=obc.CF_LIMIAR_CHUVA_DBZ_PADRAO) -> obc.ResultadoNowcast:
     """
     nowcast por optical flow de Farnebäck + advecção semi-Lagrangiana.
@@ -410,14 +408,12 @@ def gera_nowcast(fnp_refletividade_dbz: np.ndarray, ft_radar: obc.GeometriaRadar
          frames consecutivos e o preenche fora do eco;
       4. extrapola o último frame (em mm/h) fi_num_passos adiante, pelas
          retrotrajetórias semi-Lagrangianas;
-      5. converte a previsão para dBZ e grava um PNG por passo.
+      5. converte a previsão para dBZ.
 
     :param fnp_refletividade_dbz: um frame (2D) ou sequência (3D), em dBZ,
                                   do mais antigo para o mais novo
     :param ft_radar: posição do radar e raio do mapa
     :param fi_num_passos: número de passos a prever
-    :param fi_passo_minutos: minutos entre passos (só para os títulos)
-    :param fs_prefixo_saida: caminho + prefixo dos PNG (<prefixo>_NN.png)
     :param ff_limiar_dbz: abaixo deste valor o pixel é "sem chuva" (ver
                           obc.aplica_limiar_de_chuva)
 
@@ -451,11 +447,8 @@ def gera_nowcast(fnp_refletividade_dbz: np.ndarray, ft_radar: obc.GeometriaRadar
     lnp_previsao_mm_h = extrapola_chuva(lnp_chuva_mm_h[-1], lnp_fluxo, fi_num_passos)
     M_LOG.info(f"[✓] Nowcast concluído ({fi_num_passos} passos).")
 
-    # 5. volta para dBZ e grava os frames
+    # 5. volta para dBZ
     lnp_previsao_dbz = obc.converte_mm_h_para_dbz(lnp_previsao_mm_h)
-
-    obc.salva_frames_da_previsao(lnp_previsao_dbz, ft_radar, ldct_metadados,
-                                 CS_NOME_BACKEND, fi_passo_minutos, fs_prefixo_saida)
 
     return obc.ResultadoNowcast(lnp_previsao_dbz, lnp_previsao_mm_h, ldct_metadados)
 

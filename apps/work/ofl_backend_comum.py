@@ -13,20 +13,22 @@ aqui, para que as saídas sejam diretamente comparáveis:
   - a área do mapa (caixa geográfica em graus) e os metadados da grade;
   - as validações da entrada (campo todo inválido, ausência de chuva);
   - o limiar de chuva (abaixo dele o pixel não entra no fluxo nem na
-    extrapolação);
-  - o desenho e a gravação dos frames PNG (mesmo layout de mapa).
+    extrapolação).
 
 Cada backend só implementa o que o torna diferente: o cálculo do
 movimento e a extrapolação.
 
 contrato de um backend (ver oflMain.MDCT_MODULOS_BACKEND): o módulo expõe
 
-    gera_nowcast(fnp_refletividade_dbz, ft_radar, fi_num_passos,
-                 fi_passo_minutos, fs_prefixo_saida, ff_limiar_dbz)
+    gera_nowcast(fnp_refletividade_dbz, ft_radar, fi_num_passos, ff_limiar_dbz)
         -> ResultadoNowcast
 
-grava <fs_prefixo_saida>_NN.png (um por passo) e devolve a previsão em
-dBZ e em mm/h -- ou None nas duas quando não há chuva para prever.
+só calcula: devolve a previsão em dBZ e em mm/h -- ou None nas duas
+quando não há chuva para prever. Não grava nada; os frames PNG são
+desenhados pelo oflMain com o ofl_desenho (paleta única para todos).
+
+2026.nov  mlabru  desenho dos frames movido para ofl_desenho: os backends
+                  não recebem mais fi_passo_minutos/fs_prefixo_saida.
 
 2026.nov  mlabru  limiar de chuva configurável (aplica_limiar_de_chuva,
                   CF_LIMIAR_CHUVA_DBZ_PADRAO = 36 dBZ): antes o "sem eco"
@@ -43,15 +45,6 @@ import typing
 
 # numPy
 import numpy as np
-
-# matplotlib
-import matplotlib.pyplot as plt
-
-# cartopy
-import cartopy.crs as ccrs
-
-# mapa (feições recortadas uma vez por extensão)
-import work.ofl_mapa as om
 
 # < constants >--------------------------------------------------------------------------
 
@@ -70,20 +63,6 @@ CF_LIMIAR_CHUVA_DBZ_PADRAO = 36.0
 # quilômetros por grau de latitude (aproximação esférica). Um grau de
 # longitude vale isso vezes cos(latitude).
 CF_KM_POR_GRAU = 111.32
-
-# faixa de refletividade exibida nos mapas: abaixo do mínimo o pixel fica
-# transparente (ruído/chuva insignificante), acima do máximo satura a cor
-CF_DBZ_MIN_EXIBIDO = 10.0
-CF_DBZ_MAX_EXIBIDO = 65.0
-
-# paleta de cores dos mapas de refletividade
-CS_PALETA_CORES = "turbo"
-
-# tamanho da figura (polegadas) e resolução: 10x8 pol a 100 dpi = 1000x800
-# px, já acima dos 800x600 do GIF (util/utl_gifs.GIF_SIZE). Mais dpi só
-# gastaria tempo gerando pixels que o GIF descarta.
-CT_TAMANHO_FIGURA_POL = (10, 8)
-CI_PLOT_DPI = 100
 
 # < logging >----------------------------------------------------------------------------
 
@@ -340,118 +319,5 @@ def monta_metadados(ft_radar: GeometriaRadar, fnp_refletividade_dbz: np.ndarray)
 
         "projection": "latlon",
     }
-
-# < desenho dos frames >-----------------------------------------------------------------
-
-def desenha_campo_com_imshow(fax, fnp_campo_exibido: np.ndarray, fdct_metadados: dict,
-                             ft_caixa: CaixaGeografica, fs_titulo: str):
-    """
-    desenha a refletividade no mapa com o imshow do matplotlib (usado pelos
-    backends opencv e rainymotion; o pysteps usa a função de desenho dele).
-
-    :param fax: eixo Cartopy (GeoAxes) já criado
-    :param fnp_campo_exibido: campo em dBZ, com NaN onde não deve ser pintado
-    :param fdct_metadados: metadados da grade (não usados aqui; existem para
-                           que todas as funções de desenho tenham a mesma
-                           assinatura)
-    :param ft_caixa: limites do mapa em graus
-    :param fs_titulo: título do frame
-
-    :returns: o eixo onde o campo foi desenhado
-    """
-    limagem = fax.imshow(fnp_campo_exibido, origin="lower",
-                         extent=ft_caixa.como_extensao(),
-                         transform=ccrs.PlateCarree(), cmap=CS_PALETA_CORES,
-                         vmin=CF_DBZ_MIN_EXIBIDO, vmax=CF_DBZ_MAX_EXIBIDO)
-
-    plt.colorbar(limagem, ax=fax, label="dBZ", shrink=0.8)
-    fax.set_title(fs_titulo)
-
-    return fax
-
-# -------------------------------------------------------------------------------------
-def esconde_valores_baixos(fnp_campo_dbz: np.ndarray) -> np.ndarray:
-    """
-    devolve uma cópia do campo com NaN abaixo de CF_DBZ_MIN_EXIBIDO, para que
-    esses pixels fiquem transparentes no mapa (só o eco relevante aparece).
-
-    :param fnp_campo_dbz: campo em dBZ (2D)
-
-    :returns: cópia pronta para desenhar
-    """
-    lnp_campo_exibido = np.copy(fnp_campo_dbz)
-    lnp_campo_exibido[lnp_campo_exibido < CF_DBZ_MIN_EXIBIDO] = np.nan
-
-    return lnp_campo_exibido
-
-# -------------------------------------------------------------------------------------
-def salva_um_frame(fnp_campo_dbz: np.ndarray, ft_radar: GeometriaRadar,
-                   fdct_metadados: dict, fs_titulo: str, fs_arquivo_png: str,
-                   ff_desenha_campo: typing.Callable) -> None:
-    """
-    monta e grava um frame PNG: mapa + refletividade + feições geográficas
-    + grade lat/lon + marcador do radar.
-
-    :param fnp_campo_dbz: campo previsto em dBZ (2D)
-    :param ft_radar: posição do radar e raio do mapa
-    :param fdct_metadados: metadados da grade (ver monta_metadados)
-    :param fs_titulo: título do frame
-    :param fs_arquivo_png: caminho do PNG a gravar
-    :param ff_desenha_campo: função que pinta o campo no eixo (mesma
-                             assinatura de desenha_campo_com_imshow)
-    """
-    lt_caixa = calcula_caixa_geografica(ft_radar)
-
-    # figura e eixo de mapa (projeção lat/lon simples)
-    lfigura = plt.figure(figsize=CT_TAMANHO_FIGURA_POL)
-    leixo = plt.axes(projection=ccrs.PlateCarree())
-    leixo.set_extent(lt_caixa.como_extensao(), crs=ccrs.PlateCarree())
-
-    # campo de refletividade (cada backend pode pintar do seu jeito)
-    leixo = ff_desenha_campo(leixo, esconde_valores_baixos(fnp_campo_dbz),
-                             fdct_metadados, lt_caixa, fs_titulo)
-
-    # fronteiras, costa e estados
-    om.desenha_feicoes_geograficas(leixo, tuple(lt_caixa))
-
-    # grade de latitude/longitude
-    leixo.gridlines(draw_labels=True, dms=True, x_inline=False, y_inline=False)
-
-    # cruz vermelha na posição do radar
-    leixo.plot(ft_radar.longitude, ft_radar.latitude, "r+", markersize=10, label="Radar")
-
-    # grava sem bordas brancas e libera a memória da figura
-    plt.savefig(fs_arquivo_png, dpi=CI_PLOT_DPI, bbox_inches="tight")
-    plt.close(lfigura)
-
-# -------------------------------------------------------------------------------------
-def salva_frames_da_previsao(fnp_previsao_dbz: np.ndarray, ft_radar: GeometriaRadar,
-                             fdct_metadados: dict, fs_nome_backend: str,
-                             fi_passo_minutos: int, fs_prefixo_saida: str,
-                             ff_desenha_campo: typing.Callable=desenha_campo_com_imshow) -> None:
-    """
-    grava um PNG por passo previsto: <fs_prefixo_saida>_01.png, _02.png, ...
-
-    :param fnp_previsao_dbz: previsão em dBZ (num_passos, linhas, colunas)
-    :param ft_radar: posição do radar e raio do mapa
-    :param fdct_metadados: metadados da grade (ver monta_metadados)
-    :param fs_nome_backend: nome mostrado no título (ex.: "opencv")
-    :param fi_passo_minutos: minutos entre passos (para o título "+NN min")
-    :param fs_prefixo_saida: caminho + prefixo dos arquivos PNG
-    :param ff_desenha_campo: função que pinta o campo (padrão: imshow)
-    """
-    li_num_passos = fnp_previsao_dbz.shape[0]
-
-    for li_passo in range(1, li_num_passos + 1):
-        ls_titulo = (f"Nowcast +{li_passo * fi_passo_minutos} min "
-                     f"(Raio {ft_radar.raio_mapa_km:g}km) [{fs_nome_backend}]")
-
-        ls_arquivo_png = f"{fs_prefixo_saida}_{li_passo:02d}.png"
-
-        # o passo N está na posição N-1 do array
-        salva_um_frame(fnp_previsao_dbz[li_passo - 1], ft_radar, fdct_metadados,
-                       ls_titulo, ls_arquivo_png, ff_desenha_campo)
-
-    M_LOG.info(f"[✓] Imagens salvas com prefixo '{fs_prefixo_saida}_*.png'.")
 
 # < the end >----------------------------------------------------------------------------

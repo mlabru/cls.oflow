@@ -13,6 +13,8 @@ o rainymotion não é instalável via pip/conda e está copiado em
 apps/rainymotion/ (ver as marcas [25.oflow] lá). O contrato (gera_nowcast)
 e as peças comuns estão em ofl_backend_comum.
 
+2026.nov  mlabru  não desenha mais os frames (ofl_desenho, no oflMain).
+
 2026.nov  mlabru  Dense configurado com DIS PRESET_MEDIUM (o padrão FAST
                   subestimava a velocidade em ~5%) e interpolação "nearest"
                   (o IDW misturava o eco advectado com os pixels sem eco que
@@ -44,9 +46,6 @@ from rainymotion.models import Dense
 import work.ofl_backend_comum as obc
 
 # < constants >--------------------------------------------------------------------------
-
-# nome do backend (título dos frames)
-CS_NOME_BACKEND = "rainymotion"
 
 # o modelo Dense precisa de pelo menos 2 frames para estimar o movimento
 CI_MINIMO_FRAMES = 2
@@ -86,8 +85,7 @@ def executa_modelo_dense(fnp_chuva_mm_h: np.ndarray, fi_num_passos: int) -> np.n
 
 # -------------------------------------------------------------------------------------
 def gera_nowcast(fnp_refletividade_dbz: np.ndarray, ft_radar: obc.GeometriaRadar,
-                 fi_num_passos: int=6, fi_passo_minutos: int=10,
-                 fs_prefixo_saida: str="nowcast",
+                 fi_num_passos: int=6,
                  ff_limiar_dbz: float=obc.CF_LIMIAR_CHUVA_DBZ_PADRAO) -> obc.ResultadoNowcast:
     """
     nowcast pelo modelo Dense do rainymotion.
@@ -97,14 +95,12 @@ def gera_nowcast(fnp_refletividade_dbz: np.ndarray, ft_radar: obc.GeometriaRadar
          aplica o limiar de chuva;
       2. converte dBZ -> mm/h; sem chuva, devolve previsão vazia (None);
       3. roda o modelo (movimento + advecção) fi_num_passos adiante;
-      4. converte a previsão para dBZ e grava um PNG por passo.
+      4. converte a previsão para dBZ.
 
     :param fnp_refletividade_dbz: um frame (2D) ou sequência (3D), em dBZ,
                                   do mais antigo para o mais novo
     :param ft_radar: posição do radar e raio do mapa
     :param fi_num_passos: número de passos a prever
-    :param fi_passo_minutos: minutos entre passos (só para os títulos)
-    :param fs_prefixo_saida: caminho + prefixo dos PNG (<prefixo>_NN.png)
     :param ff_limiar_dbz: abaixo deste valor o pixel é "sem chuva" (ver
                           obc.aplica_limiar_de_chuva)
 
@@ -132,11 +128,8 @@ def gera_nowcast(fnp_refletividade_dbz: np.ndarray, ft_radar: obc.GeometriaRadar
     lnp_previsao_mm_h = executa_modelo_dense(lnp_chuva_mm_h, fi_num_passos)
     M_LOG.info(f"[✓] Campo de movimento estimado e nowcast concluído ({fi_num_passos} passos).")
 
-    # 4. volta para dBZ e grava os frames
+    # 4. volta para dBZ
     lnp_previsao_dbz = obc.converte_mm_h_para_dbz(lnp_previsao_mm_h)
-
-    obc.salva_frames_da_previsao(lnp_previsao_dbz, ft_radar, ldct_metadados,
-                                 CS_NOME_BACKEND, fi_passo_minutos, fs_prefixo_saida)
 
     return obc.ResultadoNowcast(lnp_previsao_dbz, lnp_previsao_mm_h, ldct_metadados)
 

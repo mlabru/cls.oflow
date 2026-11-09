@@ -45,6 +45,10 @@ $ python oflMain.py --radar CGU --alcance 400 [--catalog catalog.db]
                                    [--historico-previsoes DIR]]
                     [--quality-max 0] [--target EPOCH] [--verify]
 
+2026.nov  mlabru  os backends só calculam; os frames PNG são desenhados aqui
+                  (executa_backend -> ofl_desenho), com a mesma paleta
+                  para todos.
+
 2026.nov  mlabru  modo operacional (--operacional/--ultima-entrada): entradas
                   lidas de cappi_products (os 4 volumes observados mais
                   recentes), sem o atraso de um volume das linhas de
@@ -127,6 +131,7 @@ import numpy as np
 # model
 import work.ofl_backend_comum as obc
 import work.ofl_catalog as oc
+import work.ofl_desenho as ode
 import work.ofl_historico as ofh
 import work.ofl_verify as ov
 
@@ -224,6 +229,20 @@ def _grava_previsao(fnp_previsao_dbz: typing.Optional[np.ndarray], fs_prefixo_sa
     np.save(f"{fs_prefixo_saida}.npy", np.asarray(fnp_previsao_dbz, dtype=np.float32))
 
 # -------------------------------------------------------------------------------------
+def _desenha_previsao(fnp_previsao_dbz: typing.Optional[np.ndarray],
+                      ft_tarefa: TarefaBackend) -> None:
+    """
+    grava <prefixo>_NN.png, um por passo, com o desenho comum a todos os
+    backends (ofl_desenho). None (backend não viu chuva) não desenha nada:
+    o shell mostra "sem previsão" no lugar.
+    """
+    if fnp_previsao_dbz is None:
+        return
+
+    ode.salva_frames_da_previsao(fnp_previsao_dbz, ft_tarefa.radar, ft_tarefa.nome_backend,
+                                 ft_tarefa.passo_minutos, ft_tarefa.prefixo_saida)
+
+# -------------------------------------------------------------------------------------
 def executa_backend(ft_tarefa: TarefaBackend) -> ResultadoBackend:
     """
     roda um backend (chamada pelo Pool, dentro do processo filho).
@@ -253,11 +272,10 @@ def executa_backend(ft_tarefa: TarefaBackend) -> ResultadoBackend:
 
         lresultado = lmodulo_backend.gera_nowcast(ft_tarefa.refletividade_dbz, ft_tarefa.radar,
                                                   fi_num_passos=ft_tarefa.num_passos,
-                                                  fi_passo_minutos=ft_tarefa.passo_minutos,
-                                                  fs_prefixo_saida=ft_tarefa.prefixo_saida,
                                                   ff_limiar_dbz=ft_tarefa.limiar_dbz)
 
         _grava_previsao(lresultado.previsao_dbz, ft_tarefa.prefixo_saida)
+        _desenha_previsao(lresultado.previsao_dbz, ft_tarefa)
 
         return ResultadoBackend(ls_nome_backend, True, None)
 

@@ -14,6 +14,9 @@ propaga, sempre retorna (nome, sucesso, erro))
 2026.nov  mlabru  --limiar-dbz (padrão OFL_LIMIAR_CHUVA_DBZ/36) chega ao
                   backend e é gravado em referencia.json.
 
+2026.nov  mlabru  o desenho dos frames (ofl_desenho) é chamado pelo oflMain:
+                  fixture desenhos (registra as chamadas, sem cartopy).
+
 2026.nov  mlabru  modo operacional (--operacional/--ultima-entrada), código
                   de saída 2 e verificação da previsão anterior.
 
@@ -43,11 +46,34 @@ import sys
 # numPy
 import numpy as np
 
+# pytest
+import pytest
+
 # model
 import oflMain as no
 import work.ofl_backend_comum as obc
 
 # < helpers >----------------------------------------------------------------------------
+
+@pytest.fixture(autouse=True)
+def desenhos(monkeypatch):
+    """
+    troca o desenho dos frames por um registro das chamadas: os testes do
+    oflMain não precisam do mapa (cartopy), e o desenho em si é testado em
+    test_ofl_desenho. Cada item: (nome_backend, passo_minutos, prefixo, shape).
+    """
+    llst_chamadas = []
+
+    def _registra(fnp_previsao_dbz, ft_radar, fs_nome_backend, fi_passo_minutos,
+                  fs_prefixo_saida):
+        llst_chamadas.append((fs_nome_backend, fi_passo_minutos, fs_prefixo_saida,
+                              fnp_previsao_dbz.shape))
+
+    monkeypatch.setattr(no.ode, "salva_frames_da_previsao", _registra)
+
+    return llst_chamadas
+
+# -------------------------------------------------------------------------------------
 
 def _injeta_backend(monkeypatch, fs_nome: str, fmod) -> None:
     """
@@ -353,7 +379,7 @@ def _make_cappi_nwc(tmp_path, fs_preset, fs_radar, fi_alcance, ftimestamps, fi_n
     return lpth_cappi
 
 # -------------------------------------------------------------------------------------
-def test_main_layout_nwc_passo_raio_e_verify(tmp_path, monkeypatch):
+def test_main_layout_nwc_passo_raio_e_verify(tmp_path, monkeypatch, desenhos):
     lpth_db, ltimestamps = _make_catalog_nwc(tmp_path)
     lpth_cappi = _make_cappi_nwc(tmp_path, "nwc400v2", "STI", 400, ltimestamps)
     lpth_saida = tmp_path / "saida"
@@ -386,8 +412,11 @@ def test_main_layout_nwc_passo_raio_e_verify(tmp_path, monkeypatch):
     # -9999 (fora da cobertura) virou NaN antes de chegar ao backend
     assert np.isnan(lnp_refl[:, 0, :]).all()
     assert (-32.0 == lnp_refl[:, 1, 0]).all()
-    # passo de tempo vem da sequência (600 s -> 10 min), não mais 5 fixo
-    assert 10 == ldct_k["fi_passo_minutos"]
+    # o backend só calcula: não recebe passo nem prefixo
+    assert {"fi_num_passos", "ff_limiar_dbz"} == set(ldct_k)
+    # passo de tempo vem da sequência (600 s -> 10 min), não mais 5 fixo, e
+    # vai para o desenho dos frames
+    assert [("opencv", 10)] == [lt[:2] for lt in desenhos]
     # raio do mapa vem da grade (6x6 a 1 km/px -> 3 km), não do alcance (400)
     assert 3.0 == lt_radar.raio_mapa_km
 
@@ -405,15 +434,12 @@ def test_main_layout_nwc_passo_raio_e_verify(tmp_path, monkeypatch):
     assert ("STI", 400) == (ldct_r["radar"], ldct_r["alcance"])
 
 # -------------------------------------------------------------------------------------
-def test_main_prefix_nomeia_frames_e_previsao(tmp_path, monkeypatch):
+def test_main_prefix_nomeia_frames_e_previsao(tmp_path, monkeypatch, desenhos):
     lpth_db, ltimestamps = _make_catalog_nwc(tmp_path)
     lpth_cappi = _make_cappi_nwc(tmp_path, "nwc400v2", "STI", 400, ltimestamps)
     lpth_saida = tmp_path / "saida"
 
-    llst_prefix = []
-
     def _apply(f_refl, ft_radar, **k):
-        llst_prefix.append(k["fs_prefixo_saida"])
         lnp_last = np.nan_to_num(f_refl[-1], nan=-32.0)
         return obc.ResultadoNowcast(np.stack([lnp_last] * k["fi_num_passos"]), None, {})
 
@@ -430,8 +456,8 @@ def test_main_prefix_nomeia_frames_e_previsao(tmp_path, monkeypatch):
 
     assert 0 == no.main()
 
-    # o backend recebe <saida>/<backend>/<prefix> e a verificação lê <prefix>.npy
-    assert [str(lpth_saida / "opencv" / "STI_400")] == llst_prefix
+    # frames em <saida>/<backend>/<prefix>_NN.png; a verificação lê <prefix>.npy
+    assert [str(lpth_saida / "opencv" / "STI_400")] == [lt[2] for lt in desenhos]
     assert (lpth_saida / "opencv" / "STI_400.npy").exists()
     assert (lpth_saida / "verify.json").exists()
 
