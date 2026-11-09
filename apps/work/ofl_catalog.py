@@ -19,6 +19,8 @@ tabelas usadas:
     (cappi_products.cappi_path é usado só para diagnóstico: o caminho do
     .npy é sempre montado a partir de --cappi-dir.)
 
+2026.nov  mlabru  lista_pares_operacionais() (oflListSeq no modo operacional)
+
 2026.nov  mlabru  modo operacional: busca_entradas_operacionais() lê os 4
                   CAPPIs observados mais recentes de cappi_products (sem
                   esperar a tabela sequences, que só tem a sequência quando
@@ -294,6 +296,25 @@ def lista_timestamps_de_entrada(fdct_sequencia: dict) -> list:
 
 # < modo operacional (cappi_products) >--------------------------------------------------
 
+def lista_pares_operacionais(fconexao: sqlite3.Connection) -> list:
+    """
+    lista os pares (radar, alcance) com ao menos um CAPPI observado e pronto
+    em cappi_products -- os pares que o modo operacional (e o ofl_run.sh,
+    lista_pares_catalogados) processa. Inclui pares sem nenhuma sequência.
+
+    :param fconexao: conexão com o catálogo
+
+    :returns: lista de tuplas ordenada por radar e alcance
+    """
+    llst_linhas = fconexao.execute("""SELECT DISTINCT radar, alcance
+                                      FROM   cappi_products
+                                      WHERE  origin = ? AND status = ?
+                                      ORDER BY radar, alcance""",
+                                   (CS_ORIGEM_OBSERVADA, CI_STATUS_PRONTO)).fetchall()
+
+    return [(lrow["radar"], lrow["alcance"]) for lrow in llst_linhas]
+
+# -------------------------------------------------------------------------------------
 def _busca_preset_mais_recente(fconexao: sqlite3.Connection, fs_radar: str, fi_alcance: int,
                                fi_ultima_entrada: typing.Optional[int]) -> typing.Optional[str]:
     """

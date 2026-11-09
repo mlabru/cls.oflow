@@ -7,6 +7,8 @@ test_oflListSeq
 testes unitários de oflListSeq (arg_parse, avalia_sequencia, formata_duracao e
 main() sobre um catalog.db temporário)
 
+2026.nov  mlabru  modo operacional (padrão) e --sequencias
+
 2026.out  mlabru  nomes novos das funções testadas (refatoração de legibilidade)
 
 2026.ago  mlabru  initial version (Linux/Python)
@@ -20,6 +22,9 @@ import time
 
 # numPy
 import numpy as np
+
+# pytest
+import pytest
 
 # model
 import oflListSeq as ols
@@ -37,6 +42,7 @@ def test_arg_parse_defaults(monkeypatch):
     assert largs.radar is None
     assert largs.alcance is None
     assert not largs.all
+    assert not largs.sequencias
     assert "./data/dbase/catalog.db" == largs.catalog
     assert "./data/cappi" == largs.cappi_dir
     assert ols.CI_IDADE_MAXIMA_PADRAO_SEGUNDOS == largs.max_age
@@ -51,6 +57,17 @@ def test_arg_parse_env_vars_definem_defaults(monkeypatch):
 
     assert "/env/catalog.db" == largs.catalog
     assert "/env/cappi" == largs.cappi_dir
+
+# -------------------------------------------------------------------------------------
+def test_arg_parse_all_exige_sequencias(monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["oflListSeq.py", "--all"])
+
+    with pytest.raises(SystemExit):
+        ols.arg_parse()
+
+    monkeypatch.setattr(sys, "argv", ["oflListSeq.py", "--sequencias", "--all"])
+
+    assert ols.arg_parse().all
 
 # < formata_duracao >--------------------------------------------------------------------
 
@@ -242,7 +259,8 @@ def test_main_sem_sequencias_retorna_1(tmp_path, monkeypatch):
     lconn.commit()
     lconn.close()
 
-    monkeypatch.setattr(sys, "argv", ["oflListSeq.py", "--catalog", str(lpth_db)])
+    monkeypatch.setattr(sys, "argv", ["oflListSeq.py", "--sequencias",
+                                      "--catalog", str(lpth_db)])
 
     assert 1 == ols.main()
 
@@ -254,7 +272,7 @@ def test_main_sequencia_valida_retorna_0(tmp_path, monkeypatch, capsys):
     lpth_cappi_dir = _make_cappi_files(tmp_path, "CGU", 400, ltimestamps)
 
     monkeypatch.setattr(sys, "argv",
-                        ["oflListSeq.py", "--catalog", str(lpth_db),
+                        ["oflListSeq.py", "--sequencias", "--catalog", str(lpth_db),
                          "--cappi-dir", str(lpth_cappi_dir)])
 
     assert 0 == ols.main()
@@ -270,7 +288,7 @@ def test_main_filtra_por_radar_e_alcance_sem_correspondencia(tmp_path, monkeypat
     lpth_cappi_dir = _make_cappi_files(tmp_path, "CGU", 400, ltimestamps)
 
     monkeypatch.setattr(sys, "argv",
-                        ["oflListSeq.py", "--catalog", str(lpth_db),
+                        ["oflListSeq.py", "--sequencias", "--catalog", str(lpth_db),
                          "--cappi-dir", str(lpth_cappi_dir), "-a", "250"])
 
     assert 1 == ols.main()
@@ -293,11 +311,149 @@ def test_main_all_lista_todas_as_sequencias_do_par(tmp_path, monkeypatch, capsys
     lconn.commit()
     lconn.close()
 
-    monkeypatch.setattr(sys, "argv", ["oflListSeq.py", "--catalog", str(lpth_db), "--all"])
+    monkeypatch.setattr(sys, "argv", ["oflListSeq.py", "--sequencias", "--catalog", str(lpth_db), "--all"])
 
     ols.main()
 
     ls_saida = capsys.readouterr().out
     assert "2/2 sequência(s)" in ls_saida or "0/2 sequência(s)" in ls_saida
+
+# < modo operacional >-------------------------------------------------------------------
+
+def _make_catalog_operacional(tmp_path, flst_produtos, fv_com_geometria=True):
+    """
+    catálogo só com cappi_products (sem sequences, como o MNS) e radar_sites.
+    Cada produto é (radar, alcance, timestamp, origin, status).
+    """
+    lpth_db = tmp_path / "catalog.db"
+    lconn = sqlite3.connect(lpth_db)
+
+    lconn.execute("""CREATE TABLE cappi_products (
+                         radar TEXT, alcance INTEGER, timestamp INTEGER,
+                         preset TEXT, origin TEXT, status INTEGER)""")
+    lconn.execute("""CREATE TABLE radar_sites (
+                         radar TEXT PRIMARY KEY,
+                         latitude REAL, longitude REAL, altitude REAL)""")
+
+    for ls_radar, li_alcance, li_ts, ls_origem, li_status in flst_produtos:
+        lconn.execute("INSERT INTO cappi_products VALUES (?, ?, ?, 'nwc250v2', ?, ?)",
+                      (ls_radar, li_alcance, li_ts, ls_origem, li_status))
+
+    if fv_com_geometria:
+        lconn.execute("INSERT INTO radar_sites VALUES ('MNS', -3.1, -60.0, 100.0)")
+
+    lconn.commit()
+    lconn.close()
+
+    return lpth_db
+
+# -------------------------------------------------------------------------------------
+def _make_cappis_com_preset(tmp_path, fs_radar, fi_alcance, flst_timestamps):
+    """
+    grava os CAPPIs no layout <cappi>/nwc250v2/<R>_<A>/<R>_<A>_<ts>.npy.
+    """
+    lpth_raiz = tmp_path / "cappi"
+    lpth_dir = lpth_raiz / "nwc250v2" / f"{fs_radar}_{fi_alcance}"
+    lpth_dir.mkdir(parents=True, exist_ok=True)
+
+    for li_ts in flst_timestamps:
+        np.save(lpth_dir / f"{fs_radar}_{fi_alcance}_{li_ts}.npy",
+                np.zeros((4, 4), dtype=np.float32))
+
+    return lpth_raiz
+
+# -------------------------------------------------------------------------------------
+def _produtos_observados(fi_inicio, fi_num, fi_passo=600):
+    return [("MNS", 250, fi_inicio + li * fi_passo, "observed", 2) for li in range(fi_num)]
+
+# -------------------------------------------------------------------------------------
+def test_lista_pares_operacionais_so_observados_prontos(tmp_path):
+    lpth_db = _make_catalog_operacional(tmp_path, [
+        ("MNS", 250, 600, "observed", 2),
+        ("CGU", 400, 600, "interpolated", 2),
+        ("STI", 250, 600, "observed", 3),
+    ])
+
+    lconn = oc.abre_catalogo_somente_leitura(str(lpth_db))
+
+    assert [("MNS", 250)] == oc.lista_pares_operacionais(lconn)
+
+# -------------------------------------------------------------------------------------
+def test_avalia_serie_operacional_valida(tmp_path):
+    llst_produtos = _produtos_observados(6000, 4)
+    lpth_db = _make_catalog_operacional(tmp_path, llst_produtos)
+    lpth_cappi = _make_cappis_com_preset(tmp_path, "MNS", 250, [lt[2] for lt in llst_produtos])
+
+    lconn = oc.abre_catalogo_somente_leitura(str(lpth_db))
+    ldct_serie = oc.busca_entradas_operacionais(lconn, "MNS", 250)
+
+    lv_valida, llst_motivos = ols.avalia_serie_operacional(lconn, ldct_serie, str(lpth_cappi),
+                                                           fi_idade_maxima=3600,
+                                                           fi_agora=ldct_serie["input_4"] + 60)
+    assert lv_valida, llst_motivos
+
+# -------------------------------------------------------------------------------------
+def test_avalia_serie_operacional_com_buraco(tmp_path):
+    # o terceiro volume foi perdido: intervalo de 1200 s
+    llst_produtos = [("MNS", 250, li_ts, "observed", 2) for li_ts in (6000, 6600, 7800, 8400)]
+    lpth_db = _make_catalog_operacional(tmp_path, llst_produtos)
+    lpth_cappi = _make_cappis_com_preset(tmp_path, "MNS", 250, [lt[2] for lt in llst_produtos])
+
+    lconn = oc.abre_catalogo_somente_leitura(str(lpth_db))
+    ldct_serie = oc.busca_entradas_operacionais(lconn, "MNS", 250)
+
+    lv_valida, llst_motivos = ols.avalia_serie_operacional(lconn, ldct_serie, str(lpth_cappi),
+                                                           fi_idade_maxima=0, fi_agora=9000)
+    assert not lv_valida
+    assert any("intervalo de 1200 s" in ls_motivo for ls_motivo in llst_motivos)
+
+# -------------------------------------------------------------------------------------
+def test_avalia_serie_operacional_idade_pela_ultima_entrada(tmp_path):
+    llst_produtos = _produtos_observados(6000, 4)
+    lpth_db = _make_catalog_operacional(tmp_path, llst_produtos)
+    lpth_cappi = _make_cappis_com_preset(tmp_path, "MNS", 250, [lt[2] for lt in llst_produtos])
+
+    lconn = oc.abre_catalogo_somente_leitura(str(lpth_db))
+    ldct_serie = oc.busca_entradas_operacionais(lconn, "MNS", 250)
+
+    lv_valida, llst_motivos = ols.avalia_serie_operacional(lconn, ldct_serie, str(lpth_cappi),
+                                                           fi_idade_maxima=600,
+                                                           fi_agora=ldct_serie["input_4"] + 3600)
+    assert not lv_valida
+    assert any("expirada (idade=01h00m" in ls_motivo for ls_motivo in llst_motivos)
+
+# -------------------------------------------------------------------------------------
+def test_main_operacional_par_sem_sequencias(tmp_path, monkeypatch, capsys):
+    # MNS não tem nenhuma linha em sequences: só o modo operacional o enxerga
+    li_agora = int(time.time())
+    llst_produtos = _produtos_observados(li_agora - 1800, 3)
+    lpth_db = _make_catalog_operacional(tmp_path, llst_produtos)
+    lpth_cappi = _make_cappis_com_preset(tmp_path, "MNS", 250, [lt[2] for lt in llst_produtos])
+
+    monkeypatch.setattr(sys, "argv", ["oflListSeq.py", "--catalog", str(lpth_db),
+                                      "--cappi-dir", str(lpth_cappi)])
+    assert 1 == ols.main()
+
+    ls_saida = capsys.readouterr().out
+    assert "última entrada" in ls_saida
+    assert "só 3 volume(s) observado(s)" in ls_saida
+    assert "0/1 série(s) operacional(is) válida(s)" in ls_saida
+
+    # chega o quarto volume: a série fica pronta
+    lpth_db.unlink()
+    llst_produtos = _produtos_observados(li_agora - 1800, 4)
+    _make_catalog_operacional(tmp_path, llst_produtos)
+    _make_cappis_com_preset(tmp_path, "MNS", 250, [lt[2] for lt in llst_produtos])
+
+    assert 0 == ols.main()
+    assert "1/1 série(s) operacional(is) válida(s)" in capsys.readouterr().out
+
+# -------------------------------------------------------------------------------------
+def test_main_operacional_catalogo_sem_cappi_products_retorna_1(tmp_path, monkeypatch):
+    lpth_db = _make_catalog(tmp_path)
+
+    monkeypatch.setattr(sys, "argv", ["oflListSeq.py", "--catalog", str(lpth_db)])
+
+    assert 1 == ols.main()
 
 # < the end >----------------------------------------------------------------------------
