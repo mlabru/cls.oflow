@@ -29,9 +29,6 @@ data/temp/
 
 # dados de execução do pipeline (saídas, estado, trava, sequência do ffmpeg):
 # não são código.
-data/assets/*
-# exceto o GIF de "sem previsão" (contrato do ofl_common.sh)
-!data/assets/no_cast.gif
 data/cache/*
 data/cappi/*
 data/dbase/*
