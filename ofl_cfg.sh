@@ -14,6 +14,9 @@
 # OFL_AGE_MAX_SECS, OFL_TIMEOUT_SECS e OFL_VERIFY são usados pelo ambiente
 # de teste (21.mvol/04.dvl/tst_env/tst_setup.sh). Não renomear.
 #
+# 2026.nov  mlabru  cls_setup_pythonpath: pacote Python comum (cls_common)
+#                   por CLS_PYLIB, no lugar dos symlinks apps/{dbase,radar,util}
+#
 # 2026.nov  mlabru  CLS_LIB obrigatória (passo 2): sai o symlink cls_common.sh
 #                   da raiz do repo; sem cls.env/CLS_LIB, erro explícito
 #
@@ -205,5 +208,11 @@ source "${CLS_LIB}/cls_common.sh"
 # já no source, antes de qualquer mkdir/log/lock de quem importou.
 cls_check_test_env "${OFL_PATH}" "${OFL_CATALOG_DB}" "${OFL_CAPPI_DIR}" \
                    "${OFL_MAPA_CACHE}" || exit 1
+
+# < pacote Python comum >--------------------------------------------------------------
+
+# cls_common (dbase, radar, util; CLS_PYLIB no cls.env) no PYTHONPATH,
+# exportado para todo programa Python chamado daqui (cls_common.sh)
+cls_setup_pythonpath || exit 1
 
 # < the end >--------------------------------------------------------------------------

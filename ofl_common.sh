@@ -419,7 +419,7 @@ executa_optical_flow()
     fi
 
     local li_codigo_saida=0
-    PYTHONPATH="${OFL_LIB_DIR}/apps" timeout "${OFL_TIMEOUT_SECS}" \
+    PYTHONPATH="${OFL_LIB_DIR}/apps${PYTHONPATH:+:${PYTHONPATH}}" timeout "${OFL_TIMEOUT_SECS}" \
         python3 "${OFL_LIB_DIR}/apps/oflMain.py" \
         -r "${ls_radar}" -a "${li_alcance}" --ultima-entrada "${ls_entrada}" \
         --limiar-dbz "${OFL_LIMIAR_CHUVA_DBZ}" \
@@ -545,7 +545,7 @@ executa_oflmakgif()
 
     muda_para_diretorio "${OFL_PATH}"
 
-    PYTHONPATH="${OFL_LIB_DIR}/apps" timeout "${OFL_TIMEOUT_SECS}" \
+    PYTHONPATH="${OFL_LIB_DIR}/apps${PYTHONPATH:+:${PYTHONPATH}}" timeout "${OFL_TIMEOUT_SECS}" \
         python3 "${OFL_LIB_DIR}/apps/oflMakGIF.py" \
         -i "${OFL_TEMP}/${ls_prefixo}" -s "${OFL_OUT}" -f "${ls_prefixo}_now.gif" \
         >> "${OFL_LOG_APP}" 2>> "${OFL_LOG_ERR}" || true
