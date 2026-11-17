@@ -34,3 +34,8 @@ data/cappi/*
 data/dbase/*
 data/output/*
 data/state/*
+
+# links locais para os dados da raiz da instalação (CLS_ROOT); os scripts
+# não dependem deles (banco/CAPPIs vêm do cls.env)
+data/dbase
+data/cappi

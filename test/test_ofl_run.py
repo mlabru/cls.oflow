@@ -338,7 +338,6 @@ def test_cron_le_ofl_env_sob_ambiente_minimo(tmp_path):
     lpth_code.mkdir()
     for lpth in CS_ROOT.glob("ofl_*.sh"):
         shutil.copy(lpth, lpth_code)
-    shutil.copy(CS_ROOT / "cls_common.sh", lpth_code)  # segue o symlink
 
     lpth_db = _catalog(tmp_path / "catalog.db", [("CGU", 250, 1000)])
     (lpth_code / "ofl_env.sh").write_text(f"OFL_PATH={tmp_path / 'ofl'}\n"

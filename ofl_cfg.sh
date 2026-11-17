@@ -14,6 +14,13 @@
 # OFL_AGE_MAX_SECS, OFL_TIMEOUT_SECS e OFL_VERIFY são usados pelo ambiente
 # de teste (21.mvol/04.dvl/tst_env/tst_setup.sh). Não renomear.
 #
+# 2026.nov  mlabru  CLS_LIB obrigatória (passo 2): sai o symlink cls_common.sh
+#                   da raiz do repo; sem cls.env/CLS_LIB, erro explícito
+#
+# 2026.nov  mlabru  - banco/CAPPIs compartilhados: sem sobreposição própria,
+#                     vêm de CLS_DBASE_FILE/CLS_CAPPI_DIR (cls.env, sob
+#                     CLS_ROOT) antes do padrão antigo
+#
 # 2026.nov  mlabru  - cls.env (CLS_ENV_FILE, padrão ~/.config/cls/cls.env)
 #                     carregado antes dos padrões; cls_common.sh vem de
 #                     CLS_LIB, com o symlink ao lado do script como reserva
@@ -110,10 +117,11 @@ export OFL_MAPA_CACHE="${OFL_MAPA_CACHE:-${OFL_BASE}/cache/mapa}"
 # < entrada: catálogo e CAPPIs do 27.nowcast >-----------------------------------------
 
 # [env] catálogo SQLite (só lido, nunca gravado)
-OFL_CATALOG_DB="${OFL_CATALOG_DB:-${OFL_BASE}/dbase/catalog.db}"
+# (ordem: OFL_* > CLS_DBASE_FILE/CLS_CAPPI_DIR do cls.env > padrão)
+OFL_CATALOG_DB="${OFL_CATALOG_DB:-${CLS_DBASE_FILE:-${OFL_BASE}/dbase/catalog.db}}"
 
 # [env] raiz dos CAPPIs (.npy)
-OFL_CAPPI_DIR="${OFL_CAPPI_DIR:-${OFL_BASE}/cappi}"
+OFL_CAPPI_DIR="${OFL_CAPPI_DIR:-${CLS_CAPPI_DIR:-${OFL_BASE}/cappi}}"
 
 # [env] espera máxima (ms) por um lock do catálogo nas consultas sqlite3:
 # o 27.nowcast grava no catálogo enquanto lemos, e sem isso o sqlite3 falha na
@@ -182,9 +190,15 @@ OFL_GIF_SEM_PREVISAO="no_cast.gif"
 
 # < trava do ambiente de teste >-------------------------------------------------------
 
-# cls_check_test_env, cls_log e check_log_size (cls_common.sh: de CLS_LIB
-# ou do symlink ao lado; comum aos projetos cls)
-source "${CLS_LIB:-${OFL_LIB_DIR}}/cls_common.sh"
+# cls_check_test_env, cls_log e check_log_size (cls_common.sh: de CLS_LIB,
+# do cls.env; comum aos projetos cls)
+# CLS_LIB (cls.env) é obrigatória: sem ela não há cls_common.sh -- falha
+# aqui, com a causa, em vez de num "command not found" mais adiante
+if [ ! -r "${CLS_LIB:-}/cls_common.sh" ]; then
+    echo "[error]: CLS_LIB='${CLS_LIB:-}' sem cls_common.sh; defina-a no cls.env (${CLS_ENV_FILE:-~/.config/cls/cls.env})" >&2
+    exit 1
+fi
+source "${CLS_LIB}/cls_common.sh"
 
 # com CLS_ENV=test, nenhum destes caminhos pode apontar para fora de
 # CLS_TST_ROOT -- um env.sh incompleto gravaria nos dados de produção. Roda

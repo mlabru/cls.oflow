@@ -14,6 +14,7 @@ matplotlib, cache do mapa em diretório temporário)
 # matplotlib.pyplot, evitando falha em ambiente sem display (headless/CI)
 
 import os
+import pathlib
 import matplotlib
 matplotlib.use("Agg")
 
@@ -35,5 +36,11 @@ def _cache_mapa_temporario(tmp_path_factory):
 # a suíte não depende do cls.env de quem a roda (~/.config/cls/cls.env): os
 # scripts shell testados herdam este ambiente e não carregam nada de lá
 os.environ["CLS_ENV_FILE"] = os.devnull
+
+# cls_common.sh: CLS_LIB do ambiente ou, no checkout de desenvolvimento, o
+# repo cls.common irmão (<raiz>/cls.common, com o projeto em
+# <raiz>/<nn>.<proj>/cls.<proj>)
+os.environ.setdefault("CLS_LIB", str(pathlib.Path(__file__).resolve().parents[3]
+                                     / "cls.common" / "bash"))
 
 # < the end >--------------------------------------------------------------------------
