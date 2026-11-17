@@ -14,7 +14,7 @@
 # códigos de saída: 0 = ok (inclusive "nada a fazer"); 1 = catálogo
 # inacessível/inválido ou falha ao consultá-lo.
 #
-# ATENÇÃO: chamado pelo ambiente de teste (cls.tst/
+# ATENÇÃO: chamado pelo ambiente de teste (cls.test/
 # tst_cycle.sh) por este nome e sem argumentos. Não renomear.
 #
 # 2026.nov  mlabru  pares lidos de cappi_products (modo operacional, ver

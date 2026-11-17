@@ -31,7 +31,7 @@ a persistência (último input repetido) é avaliada com as mesmas métricas,
 como referência: um nowcast que não supera a persistência não agrega nada.
 
 ATENÇÃO: as chaves do JSON gravado ("lead", "backends", "persistencia",
-"limiares", "csi", ...) são lidas por cls.tst/tst_report.sh.
+"limiares", "csi", ...) são lidas por cls.test/tst_report.sh.
 Não renomear.
 
 2026.nov  mlabru  FSS por limiar e escala (CT_ESCALAS_FSS_KM), em
