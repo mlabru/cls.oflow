@@ -14,6 +14,12 @@
 # OFL_AGE_MAX_SECS, OFL_TIMEOUT_SECS e OFL_VERIFY são usados pelo ambiente
 # de teste (21.mvol/04.dvl/tst_env/tst_setup.sh). Não renomear.
 #
+# 2026.nov  mlabru  - cls.env (CLS_ENV_FILE, padrão ~/.config/cls/cls.env)
+#                     carregado antes dos padrões; cls_common.sh vem de
+#                     CLS_LIB, com o symlink ao lado do script como reserva
+#                   - prefixo met -> cls (cls_log, cls_check_test_env,
+#                     CLS_ENV, CLS_TST_ROOT)
+#
 # 2026.nov  mlabru  OFL_OPENCV_PARES_FLUXO (média do movimento do opencv)
 #
 # 2026.nov  mlabru  OFL_LIMIAR_CHUVA_DBZ (limiar de chuva, padrão 36 dBZ)
@@ -36,13 +42,13 @@
 #                   - removidos os restos do daemon (ofl_daemon.sh):
 #                     OFL_PROC_QUEUE, GS_SHUTDOWN_FILE, GI_WATCH_INTERVAL_SECS
 #
-#                   - trava via met_check_test_env (met_common.sh, symlink
-#                     para 04.dvl/bash), comum aos projetos met
+#                   - trava via cls_check_test_env (met_common.sh, symlink
+#                     para 04.dvl/bash), comum aos projetos cls
 #
 #                   - OFL_PATH/idade máxima sobreponíveis por env var,
 #                     OFL_LIB_DIR (código) separado de OFL_PATH (dados),
 #                     OFL_TIMEOUT_SECS, OFL_VERIFY e trava do ambiente de
-#                     teste (MET_ENV=test, 21.mvol/tst_env). OFL_MAPA_CACHE
+#                     teste (CLS_ENV=test, 21.mvol/tst_env). OFL_MAPA_CACHE
 #                     (cache das feições do mapa) dentro da árvore de dados.
 #
 # 2026.ago  mlabru  initial version (Bash/Linux)
@@ -54,6 +60,13 @@
 
 # diretório do código (este repositório): os apps/*.py rodam sempre daqui
 OFL_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# ambiente da instalação (cls.env: CLS_LIB e sobreposições), carregado
+# antes dos padrões abaixo; "set -a" exporta para os programas Python.
+# Precedência: ambiente do processo > cls.env > padrões deste arquivo (ver
+# cls.common/etc/cls.env.example)
+CLS_ENV_FILE="${CLS_ENV_FILE:-${HOME:-}/.config/cls/cls.env}"
+if [ -r "${CLS_ENV_FILE}" ]; then set -a; source "${CLS_ENV_FILE}"; set +a; fi
 
 # nome desta máquina (só para o log)
 OFL_HOST=$(hostname)
@@ -169,14 +182,14 @@ OFL_GIF_SEM_PREVISAO="no_cast.gif"
 
 # < trava do ambiente de teste >-------------------------------------------------------
 
-# met_check_test_env, met_log e check_log_size (cls_common.sh: symlink para
-# 04.dvl/bash, compartilhado com 21.mrad, 21.mvol e 27.nowcast)
-source "${OFL_LIB_DIR}/cls_common.sh"
+# cls_check_test_env, cls_log e check_log_size (cls_common.sh: de CLS_LIB
+# ou do symlink ao lado; comum aos projetos cls)
+source "${CLS_LIB:-${OFL_LIB_DIR}}/cls_common.sh"
 
-# com MET_ENV=test, nenhum destes caminhos pode apontar para fora de
-# MET_TST_ROOT -- um env.sh incompleto gravaria nos dados de produção. Roda
+# com CLS_ENV=test, nenhum destes caminhos pode apontar para fora de
+# CLS_TST_ROOT -- um env.sh incompleto gravaria nos dados de produção. Roda
 # já no source, antes de qualquer mkdir/log/lock de quem importou.
-met_check_test_env "${OFL_PATH}" "${OFL_CATALOG_DB}" "${OFL_CAPPI_DIR}" \
+cls_check_test_env "${OFL_PATH}" "${OFL_CATALOG_DB}" "${OFL_CAPPI_DIR}" \
                    "${OFL_MAPA_CACHE}" || exit 1
 
 # < the end >--------------------------------------------------------------------------
