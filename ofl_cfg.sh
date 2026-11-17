@@ -12,7 +12,7 @@
 #
 # ATENÇÃO: os nomes OFL_PATH, OFL_CATALOG_DB, OFL_CAPPI_DIR,
 # OFL_AGE_MAX_SECS, OFL_TIMEOUT_SECS e OFL_VERIFY são usados pelo ambiente
-# de teste (21.mvol/04.dvl/tst_env/tst_setup.sh). Não renomear.
+# de teste (cls.tst/tst_setup.sh). Não renomear.
 #
 # 2026.nov  mlabru  cls_setup_pythonpath: pacote Python comum (cls_common)
 #                   por CLS_PYLIB, no lugar dos symlinks apps/{dbase,radar,util}
@@ -58,7 +58,7 @@
 #                   - OFL_PATH/idade máxima sobreponíveis por env var,
 #                     OFL_LIB_DIR (código) separado de OFL_PATH (dados),
 #                     OFL_TIMEOUT_SECS, OFL_VERIFY e trava do ambiente de
-#                     teste (CLS_ENV=test, 21.mvol/tst_env). OFL_MAPA_CACHE
+#                     teste (CLS_ENV=test, cls.tst). OFL_MAPA_CACHE
 #                     (cache das feições do mapa) dentro da árvore de dados.
 #
 # 2026.ago  mlabru  initial version (Bash/Linux)
