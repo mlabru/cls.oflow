@@ -6,7 +6,7 @@ Copyright (c) 1995-2026, Instituto de Controle do Espaço Aéreo
 ofl_catalog
 
 leitura (SOMENTE leitura) do catálogo SQLite e dos CAPPIs produzidos pelo
-pipeline do 27.nowcast (repo irmão, 04.dvl). Este projeto nunca grava
+pipeline do 27.nowcast (repo irmão, cls.nowcast). Este projeto nunca grava
 no catálogo e nunca importa código do 27.nowcast: só compartilha o *schema*
 das tabelas e a convenção de nomes dos arquivos.
 
@@ -68,7 +68,7 @@ CF_KM_POR_PIXEL = 1.0
 # número de CAPPIs de entrada de cada sequência (colunas input_1..input_4)
 CI_NUM_ENTRADAS = 4
 
-# contrato de cappi_products (27.nowcast/04.dvl/apps/work/nwc_database.py):
+# contrato de cappi_products (27.nowcast/cls.nowcast/apps/work/nwc_database.py):
 # só produtos prontos (status DONE) de volumes observados (não
 # interpolados) entram no modo operacional
 CI_STATUS_PRONTO = 2

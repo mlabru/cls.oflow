@@ -10,8 +10,9 @@ backend de nowcast que usa só o OpenCV (sem biblioteca de nowcasting):
   1. calcula o movimento (optical flow denso de Farnebäck) em cada par de
      frames consecutivos (1->2, 2->3, 3->4) e tira a média ponderada, com
      peso maior no par mais recente (1:2:3) -- um par só é ruidoso;
-  2. preenche o movimento fora do eco (onde o Farnebäck não vê nada e
-     devolve ~0) com a média ponderada do movimento do eco vizinho;
+  2. preenche o movimento onde ele não é confiável -- fora do eco, ou em
+     eco sem textura (onde o Farnebäck devolve ~0) -- com a média
+     ponderada do movimento confiável vizinho;
   3. empurra o último frame ao longo desse movimento, 1, 2, ... N passos
      adiante (advecção semi-Lagrangiana: a trajetória de cada pixel é
      seguida passo a passo, e o campo original é amostrado uma vez por
@@ -19,6 +20,29 @@ backend de nowcast que usa só o OpenCV (sem biblioteca de nowcasting):
 
 serve de referência simples para comparar com pysteps e rainymotion. O
 contrato (gera_nowcast) e as peças comuns estão em ofl_backend_comum.
+
+2026.nov  mlabru  máscara de confiança do fluxo (monta_mascara_confiavel,
+                  calcula_textura): o fluxo de Farnebäck só vale onde há eco
+                  COM textura (raiz do menor autovalor do tensor de
+                  estrutura >= CF_TEXTURA_MINIMA = 2 tons/px); no resto é
+                  preenchido pelos vizinhos confiáveis. Com o limiar de
+                  movimento de 20 dBZ, o eco fraco e liso devolvia fluxo ~0
+                  e o preenchimento a partir dos núcleos não agia mais.
+                  Sintético, CSI36 em +60 min, 20 casos, movimento 20 dBZ:
+                  eco fraco liso 0,52 -> 0,72; rugoso 0,69 -> 0,74 (movimento
+                  36: 0,77 com ou sem). OFL_OPENCV_TEXTURA_MINIMA=0 desliga
+                  (= só a máscara de eco, idêntico a antes).
+
+2026.nov  mlabru  limiar de movimento (ff_limiar_movimento_dbz, ver
+                  obc.aplica_limiares): o movimento é estimado sobre o campo
+                  >= limiar de movimento; só o campo >= limiar de chuva é
+                  extrapolado. None/iguais = idêntico a antes.
+
+2026.nov  mlabru  passo nominal: o fluxo de cada par é dividido pela
+                  duração real do intervalo, em passos nominais
+                  (ft_intervalos_relativos), antes da média -- pares de 7 e
+                  13 min não se misturam mais como se fossem iguais. Série
+                  regular (todos 1.0) = idêntico a antes.
 
 2026.nov  mlabru  não desenha mais os frames (ofl_desenho, no oflMain).
 
@@ -59,6 +83,7 @@ contrato (gera_nowcast) e as peças comuns estão em ofl_backend_comum.
 # python library
 import logging
 import os
+import typing
 
 # numPy
 import numpy as np
@@ -102,6 +127,19 @@ CF_SIGMA_PREENCHIMENTO_PX = 25.0
 # peso mínimo (fração de eco na vizinhança gaussiana) para confiar no fluxo
 # preenchido; abaixo disso não há eco perto e o fluxo fica 0
 CF_PESO_MINIMO_PREENCHIMENTO = 1e-3
+
+# máscara de confiança do fluxo: o Farnebäck só mede movimento onde a
+# imagem tem estrutura nas DUAS direções (problema de abertura). Num eco
+# fraco e liso ele devolve ~0, e esse ~0 não pode valer como "o eco está
+# parado". A textura é a raiz do menor autovalor do tensor de estrutura
+# (calcula_textura), em tons de cinza por pixel, com média gaussiana de
+# desvio CF_SIGMA_TEXTURA_PX (~ a janela do Farnebäck, winsize 25 ≈ 4σ).
+# Abaixo de CF_TEXTURA_MINIMA o fluxo do pixel é descartado e
+# preenchido pelos vizinhos confiáveis. 0 desliga (= só a máscara de eco,
+# idêntico a antes). Sobreponível por OFL_OPENCV_TEXTURA_MINIMA (ofl_cfg.sh).
+CF_SIGMA_TEXTURA_PX = 6.0
+CF_TEXTURA_MINIMA = 2.0
+CS_ENV_TEXTURA_MINIMA = "OFL_OPENCV_TEXTURA_MINIMA"
 
 # < logging >----------------------------------------------------------------------------
 
@@ -178,6 +216,66 @@ def monta_mascara_de_eco(fnp_dbz_anterior: np.ndarray, fnp_dbz_atual: np.ndarray
     return lnp_eco_anterior | lnp_eco_atual
 
 # -------------------------------------------------------------------------------------
+def calcula_textura(fnp_imagem_cinza: np.ndarray,
+                    ff_sigma_px: float=CF_SIGMA_TEXTURA_PX) -> np.ndarray:
+    """
+    quanto a imagem varia na direção em que ela MENOS varia, em cada pixel:
+    raiz do menor autovalor do tensor de estrutura
+
+        J = G * [gx²  gx·gy]      (gx, gy = gradiente em tons/pixel,
+                [gx·gy  gy²]       G = média gaussiana)
+
+    num campo liso os dois autovalores são ~0; numa borda reta só um é
+    grande (o fluxo ao longo da borda é indeterminado); num "canto" ou eco
+    com textura os dois são grandes -- só aí o fluxo é confiável.
+
+    :param fnp_imagem_cinza: imagem uint8 (converte_dbz_para_imagem_cinza)
+    :param ff_sigma_px: desvio-padrão da média gaussiana (pixels)
+
+    :returns: textura em tons de cinza por pixel (float32, mesmo shape)
+    """
+    lnp_imagem = fnp_imagem_cinza.astype(np.float32)
+
+    # Sobel 3x3 / 8 = derivada em tons por pixel
+    lnp_gx = cv2.Sobel(lnp_imagem, cv2.CV_32F, 1, 0, ksize=3) / 8.0
+    lnp_gy = cv2.Sobel(lnp_imagem, cv2.CV_32F, 0, 1, ksize=3) / 8.0
+
+    lnp_jxx = cv2.GaussianBlur(lnp_gx * lnp_gx, (0, 0), ff_sigma_px)
+    lnp_jyy = cv2.GaussianBlur(lnp_gy * lnp_gy, (0, 0), ff_sigma_px)
+    lnp_jxy = cv2.GaussianBlur(lnp_gx * lnp_gy, (0, 0), ff_sigma_px)
+
+    lnp_meio_traco = 0.5 * (lnp_jxx + lnp_jyy)
+    lnp_raio = np.sqrt((0.5 * (lnp_jxx - lnp_jyy)) ** 2 + lnp_jxy ** 2)
+
+    lnp_menor_autovalor = np.maximum(lnp_meio_traco - lnp_raio, 0.0)
+
+    return np.sqrt(lnp_menor_autovalor).astype(np.float32)
+
+# -------------------------------------------------------------------------------------
+def monta_mascara_confiavel(fnp_dbz_anterior: np.ndarray, fnp_dbz_atual: np.ndarray,
+                            ff_textura_minima: float=CF_TEXTURA_MINIMA) -> np.ndarray:
+    """
+    pixels onde o fluxo do Farnebäck é confiável: com eco (monta_mascara_de_eco)
+    E com textura >= ff_textura_minima em algum dos dois frames.
+
+    :param fnp_dbz_anterior: refletividade (dBZ) no instante t-1 (2D)
+    :param fnp_dbz_atual:    refletividade (dBZ) no instante t   (2D)
+    :param ff_textura_minima: limiar de textura (tons/pixel); <= 0 = só a
+                              máscara de eco (comportamento anterior)
+
+    :returns: máscara booleana (2D)
+    """
+    lnp_mascara_eco = monta_mascara_de_eco(fnp_dbz_anterior, fnp_dbz_atual)
+
+    if ff_textura_minima <= 0.0:
+        return lnp_mascara_eco
+
+    lnp_textura = np.maximum(calcula_textura(converte_dbz_para_imagem_cinza(fnp_dbz_anterior)),
+                             calcula_textura(converte_dbz_para_imagem_cinza(fnp_dbz_atual)))
+
+    return lnp_mascara_eco & (lnp_textura >= ff_textura_minima)
+
+# -------------------------------------------------------------------------------------
 def preenche_fluxo_fora_do_eco(fnp_fluxo: np.ndarray, fnp_mascara_eco: np.ndarray,
                                ff_sigma_px: float=CF_SIGMA_PREENCHIMENTO_PX) -> np.ndarray:
     """
@@ -245,8 +343,34 @@ def num_pares_fluxo_configurado() -> int:
     return li_num_pares
 
 # -------------------------------------------------------------------------------------
+def textura_minima_configurada() -> float:
+    """
+    limiar da máscara de confiança: OFL_OPENCV_TEXTURA_MINIMA, se for um
+    número >= 0; senão CF_TEXTURA_MINIMA (com aviso, se inválido).
+    """
+    ls_valor = os.environ.get(CS_ENV_TEXTURA_MINIMA)
+
+    if ls_valor is None:
+        return CF_TEXTURA_MINIMA
+
+    try:
+        lf_textura = float(ls_valor)
+
+    except ValueError:
+        lf_textura = -1.0
+
+    if not lf_textura >= 0.0:
+        M_LOG.warning(f"[!] {CS_ENV_TEXTURA_MINIMA}={ls_valor!r} inválido; "
+                      f"usando {CF_TEXTURA_MINIMA:g}.")
+        return CF_TEXTURA_MINIMA
+
+    return lf_textura
+
+# -------------------------------------------------------------------------------------
 def calcula_fluxo_medio(fnp_refletividade_dbz: np.ndarray,
-                        fi_num_pares: int=CI_NUM_PARES_FLUXO) -> np.ndarray:
+                        fi_num_pares: int=CI_NUM_PARES_FLUXO,
+                        ft_intervalos_relativos: typing.Optional[tuple]=None,
+                        ff_textura_minima: float=CF_TEXTURA_MINIMA) -> np.ndarray:
     """
     movimento por passo estimado com vários pares de frames consecutivos
     (os fi_num_pares mais recentes), e não só com o último: o fluxo de um
@@ -255,17 +379,28 @@ def calcula_fluxo_medio(fnp_refletividade_dbz: np.ndarray,
 
     média PONDERADA: o par mais antigo pesa 1, o seguinte 2, ... o mais
     recente pesa fi_num_pares -- uma média simples atrasaria demais quando
-    o eco curva ou acelera. Em cada pixel só entram os pares que viram eco
-    ali (máscara de eco de cada par); depois o fluxo médio é preenchido
-    fora do eco (preenche_fluxo_fora_do_eco, com a união das máscaras).
+    o eco curva ou acelera. Em cada pixel só entram os pares cujo fluxo é
+    confiável ali (eco com textura, monta_mascara_confiavel); depois o
+    fluxo médio é preenchido onde nenhum par foi confiável
+    (preenche_fluxo_fora_do_eco, com a união das máscaras).
+
+    o fluxo de cada par é dividido pela duração do seu intervalo (em passos
+    nominais): o resultado é o deslocamento por PASSO NOMINAL, mesmo que um
+    volume tenha atrasado.
 
     :param fnp_refletividade_dbz: sequência (frames, linhas, colunas) em
                                   dBZ, do mais antigo para o mais novo
     :param fi_num_pares: no máximo quantos pares usar (1 = só o último)
+    :param ft_intervalos_relativos: duração de cada intervalo em passos
+                                    nominais (None = todos 1.0; ver
+                                    obc.normaliza_intervalos_relativos)
+    :param ff_textura_minima: limiar da máscara de confiança (tons/pixel;
+                              0 = só a máscara de eco)
 
     :returns: fluxo (linhas, colunas, 2), float32
     """
     li_num_frames = fnp_refletividade_dbz.shape[0]
+    lt_intervalos = obc.normaliza_intervalos_relativos(ft_intervalos_relativos, li_num_frames)
     li_primeiro = max(0, li_num_frames - 1 - fi_num_pares)
 
     lnp_soma = np.zeros(fnp_refletividade_dbz.shape[1:] + (2,), dtype=np.float64)
@@ -275,8 +410,10 @@ def calcula_fluxo_medio(fnp_refletividade_dbz: np.ndarray,
         lnp_anterior = fnp_refletividade_dbz[li_frame]
         lnp_seguinte = fnp_refletividade_dbz[li_frame + 1]
 
-        lnp_fluxo_par = calcula_fluxo_optico(lnp_anterior, lnp_seguinte)
-        lnp_peso_par = li_peso * monta_mascara_de_eco(lnp_anterior, lnp_seguinte)
+        # pixels por intervalo -> pixels por passo nominal
+        lnp_fluxo_par = calcula_fluxo_optico(lnp_anterior, lnp_seguinte) / lt_intervalos[li_frame]
+        lnp_peso_par = li_peso * monta_mascara_confiavel(lnp_anterior, lnp_seguinte,
+                                                         ff_textura_minima)
 
         lnp_soma += lnp_fluxo_par * lnp_peso_par[..., None]
         lnp_soma_pesos += lnp_peso_par
@@ -396,13 +533,15 @@ def extrapola_chuva(fnp_chuva_atual_mm_h: np.ndarray, fnp_fluxo: np.ndarray,
 # -------------------------------------------------------------------------------------
 def gera_nowcast(fnp_refletividade_dbz: np.ndarray, ft_radar: obc.GeometriaRadar,
                  fi_num_passos: int=6,
-                 ff_limiar_dbz: float=obc.CF_LIMIAR_CHUVA_DBZ_PADRAO) -> obc.ResultadoNowcast:
+                 ff_limiar_dbz: float=obc.CF_LIMIAR_CHUVA_DBZ_PADRAO,
+                 ft_intervalos_relativos: typing.Optional[tuple]=None,
+                 ff_limiar_movimento_dbz: typing.Optional[float]=None) -> obc.ResultadoNowcast:
     """
     nowcast por optical flow de Farnebäck + advecção semi-Lagrangiana.
 
     fluxo:
       1. prepara e valida a entrada (frame único vira sequência) e aplica
-         o limiar de chuva;
+         os limiares (movimento e chuva);
       2. converte dBZ -> mm/h; sem chuva, devolve previsão vazia (None);
       3. calcula o movimento (em dBZ) como a média ponderada dos pares de
          frames consecutivos e o preenche fora do eco;
@@ -416,6 +555,11 @@ def gera_nowcast(fnp_refletividade_dbz: np.ndarray, ft_radar: obc.GeometriaRadar
     :param fi_num_passos: número de passos a prever
     :param ff_limiar_dbz: abaixo deste valor o pixel é "sem chuva" (ver
                           obc.aplica_limiar_de_chuva)
+    :param ft_intervalos_relativos: duração de cada intervalo entre entradas,
+                                    em passos nominais (None = série regular)
+    :param ff_limiar_movimento_dbz: o movimento é estimado sobre os pixels
+                                    >= este valor (None = ff_limiar_dbz; ver
+                                    obc.aplica_limiares)
 
     :returns: ResultadoNowcast (previsão em dBZ e mm/h, ou None se sem chuva)
 
@@ -427,20 +571,22 @@ def gera_nowcast(fnp_refletividade_dbz: np.ndarray, ft_radar: obc.GeometriaRadar
     ldct_metadados = obc.monta_metadados(ft_radar, lnp_refletividade)
     obc.valida_refletividade(lnp_refletividade)
 
-    # pixels abaixo do limiar não entram no movimento nem na extrapolação
-    lnp_refletividade = obc.aplica_limiar_de_chuva(lnp_refletividade, ff_limiar_dbz)
+    # campo do movimento (>= limiar de movimento) e campo extrapolado
+    # (>= limiar de chuva); o mesmo array se os limiares forem iguais
+    lt_campos = obc.aplica_limiares(lnp_refletividade, ff_limiar_dbz, ff_limiar_movimento_dbz)
 
     # 2. dBZ -> mm/h
     lnp_chuva_mm_h = obc.substitui_invalidos_por_zero(
-                         obc.converte_dbz_para_mm_h(lnp_refletividade))
+                         obc.converte_dbz_para_mm_h(lt_campos.chuva_dbz))
 
     if not obc.existe_chuva(lnp_chuva_mm_h):
         return obc.ResultadoNowcast(None, None, ldct_metadados)
 
-    # 3. movimento médio dos pares de frames, sobre o dBZ já com o limiar
-    #    (ver converte_dbz_para_imagem_cinza), não sobre o mm/h; fora do eco
-    #    vale o do eco vizinho
-    lnp_fluxo = calcula_fluxo_medio(lnp_refletividade, num_pares_fluxo_configurado())
+    # 3. movimento médio dos pares de frames, sobre o dBZ com o limiar de
+    #    MOVIMENTO (ver converte_dbz_para_imagem_cinza), não sobre o mm/h;
+    #    fora do eco vale o do eco vizinho
+    lnp_fluxo = calcula_fluxo_medio(lt_campos.movimento_dbz, num_pares_fluxo_configurado(),
+                                    ft_intervalos_relativos, textura_minima_configurada())
     M_LOG.info("[✓] Campo de movimento (Farnebäck) estimado.")
 
     # 4. extrapolação a partir do último frame observado

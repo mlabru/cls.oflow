@@ -126,10 +126,10 @@ def test_fluxo_medio_com_um_par_e_o_fluxo_do_ultimo_par():
         nc.calcula_fluxo_optico(lnp_seq[-2], lnp_seq[-1]),
         nc.monta_mascara_de_eco(lnp_seq[-2], lnp_seq[-1]))
 
-    # 1 par = comportamento anterior, exatamente
-    assert np.array_equal(lnp_esperado, nc.calcula_fluxo_medio(lnp_seq, 1))
+    # 1 par sem máscara de textura = comportamento anterior, exatamente
+    assert np.array_equal(lnp_esperado, nc.calcula_fluxo_medio(lnp_seq, 1, None, 0.0))
     # 2 frames = 1 par, qualquer que seja fi_num_pares
-    assert np.array_equal(lnp_esperado, nc.calcula_fluxo_medio(lnp_seq[-2:], 3))
+    assert np.array_equal(lnp_esperado, nc.calcula_fluxo_medio(lnp_seq[-2:], 3, None, 0.0))
 
 # -------------------------------------------------------------------------------------
 def test_fluxo_medio_pondera_1_2_3(monkeypatch):
@@ -139,10 +139,93 @@ def test_fluxo_medio_pondera_1_2_3(monkeypatch):
 
     lnp_seq = np.full((4, 8, 8), 40.0)
 
-    lnp_fluxo = nc.calcula_fluxo_medio(lnp_seq, 3)
+    # campo constante (sem textura): máscara de confiança desligada
+    lnp_fluxo = nc.calcula_fluxo_medio(lnp_seq, 3, None, 0.0)
 
     # (1*1 + 2*2 + 3*3) / (1 + 2 + 3)
     assert np.allclose(lnp_fluxo, 14.0 / 6.0)
+
+# -------------------------------------------------------------------------------------
+def test_fluxo_medio_divide_cada_par_pelo_seu_intervalo(monkeypatch):
+    # cada par andou 2, 2 e 3 px em intervalos de 1, 1 e 1,5 passo nominal:
+    # 2 px por passo nominal em todos
+    llst_fluxos = [np.full((8, 8, 2), float(li)) for li in (2, 2, 3)]
+    monkeypatch.setattr(nc, "calcula_fluxo_optico", lambda fa, fb: llst_fluxos.pop(0))
+
+    lnp_fluxo = nc.calcula_fluxo_medio(np.full((4, 8, 8), 40.0), 3, (1.0, 1.0, 1.5), 0.0)
+
+    assert np.allclose(lnp_fluxo, 2.0)
+
+# -------------------------------------------------------------------------------------
+def test_fluxo_medio_serie_regular_identico_a_sem_intervalos():
+    lnp_seq = np.stack([_eco_gaussiano(li * 3.0) for li in range(4)])
+
+    assert np.array_equal(nc.calcula_fluxo_medio(lnp_seq, 3),
+                          nc.calcula_fluxo_medio(lnp_seq, 3, (1.0, 1.0, 1.0)))
+
+# < máscara de confiança (textura) >-----------------------------------------------------
+
+def test_textura_campo_liso_borda_e_canto():
+    lnp_liso = np.full((40, 40), 100, dtype=np.uint8)
+
+    # borda reta: varia muito em x, nada em y -> menor autovalor ~0
+    lnp_borda = np.zeros((40, 40), dtype=np.uint8)
+    lnp_borda[:, 20:] = 200
+
+    # quadrado: perto do canto varia nas duas direções
+    lnp_quadrado = np.zeros((40, 40), dtype=np.uint8)
+    lnp_quadrado[10:30, 10:30] = 200
+
+    assert 0.0 == pytest.approx(float(nc.calcula_textura(lnp_liso).max()), abs=1e-3)
+    assert nc.calcula_textura(lnp_borda)[20, 20] < 0.5
+    assert nc.calcula_textura(lnp_quadrado)[10, 10] > 10.0
+
+# -------------------------------------------------------------------------------------
+def test_mascara_confiavel_descarta_eco_liso():
+    # eco fraco liso (25 dBZ constante) com um núcleo gaussiano no meio
+    lnp_y, lnp_x = np.mgrid[0:64, 0:64]
+    lnp_dbz = np.maximum(25.0, 50.0 * np.exp(-((lnp_x - 32.) ** 2 + (lnp_y - 32.) ** 2) / 30.))
+
+    lnp_eco = nc.monta_mascara_de_eco(lnp_dbz, lnp_dbz)
+    lnp_confiavel = nc.monta_mascara_confiavel(lnp_dbz, lnp_dbz, 2.0)
+
+    assert lnp_eco.all()
+    # o núcleo é confiável; o canto do eco liso, não
+    assert lnp_confiavel[32, 32]
+    assert not lnp_confiavel[2, 2]
+    # textura 0 = só a máscara de eco
+    assert np.array_equal(lnp_eco, nc.monta_mascara_confiavel(lnp_dbz, lnp_dbz, 0.0))
+
+# -------------------------------------------------------------------------------------
+def test_eco_liso_recebe_o_fluxo_do_nucleo(monkeypatch):
+    # fluxo "medido": 3 px onde a imagem tem estrutura (núcleo e arredores),
+    # 0 no eco liso -- o que o Farnebäck faz
+    lnp_y, lnp_x = np.mgrid[0:64, 0:64]
+    lnp_dbz = np.maximum(25.0, 50.0 * np.exp(-((lnp_x - 32.) ** 2 + (lnp_y - 32.) ** 2) / 30.))
+    lnp_textura = nc.calcula_textura(nc.converte_dbz_para_imagem_cinza(lnp_dbz))
+    lnp_fluxo_medido = np.zeros((64, 64, 2), dtype=np.float32)
+    lnp_fluxo_medido[lnp_textura >= 2.0] = 3.0
+    monkeypatch.setattr(nc, "calcula_fluxo_optico", lambda fa, fb: lnp_fluxo_medido.copy())
+
+    lnp_seq = np.stack([lnp_dbz, lnp_dbz])
+
+    lnp_sem_mascara = nc.calcula_fluxo_medio(lnp_seq, 1, None, 0.0)
+    lnp_com_mascara = nc.calcula_fluxo_medio(lnp_seq, 1, None, 2.0)
+
+    # sem a máscara o ~0 do eco liso fica; com ela, o fluxo vem do núcleo
+    assert 0.0 == lnp_sem_mascara[32, 56, 0]
+    assert lnp_com_mascara[32, 56, 0] > 2.5
+
+# -------------------------------------------------------------------------------------
+@pytest.mark.parametrize("fs_valor, ff_esperado", [(None, 2.0), ("0", 0.0), ("3.5", 3.5),
+                                                    ("-1", 2.0), ("abc", 2.0), ("nan", 2.0)])
+def test_textura_minima_configurada(monkeypatch, fs_valor, ff_esperado):
+    if fs_valor is None:
+        monkeypatch.delenv("OFL_OPENCV_TEXTURA_MINIMA", raising=False)
+    else:
+        monkeypatch.setenv("OFL_OPENCV_TEXTURA_MINIMA", fs_valor)
+
+    assert ff_esperado == nc.textura_minima_configurada()
 
 # -------------------------------------------------------------------------------------
 @pytest.mark.parametrize("fs_valor, fi_esperado", [(None, 3), ("1", 1), ("2", 2),
@@ -328,5 +411,44 @@ def test_gera_nowcast_eco_em_translacao_mantem_o_acerto_no_horizonte(ft_radar, t
 
     # CSI36 em +6
     assert li_acertos / (li_acertos + li_erros) > 0.8
+
+# < limiar de movimento >---------------------------------------------------------------
+
+def _eco_fraco_com_nucleo() -> np.ndarray:
+    lnp = np.full((4, 32, 32), -32.0, dtype=np.float32)
+    lnp[:, 4:28, 4:28] = 25.0
+    lnp[:, 14:18, 14:18] = 45.0
+    return lnp
+
+# -------------------------------------------------------------------------------------
+def test_movimento_usa_o_campo_amplo_e_so_a_chuva_e_extrapolada(monkeypatch):
+    llst_campos = []
+    lf_original = nc.calcula_fluxo_medio
+
+    def _registra(fnp_dbz, *a):
+        llst_campos.append(fnp_dbz)
+        return lf_original(fnp_dbz, *a)
+
+    monkeypatch.setattr(nc, "calcula_fluxo_medio", _registra)
+
+    lt = nc.gera_nowcast(_eco_fraco_com_nucleo(), obc.GeometriaRadar(0., 0., 0., 16.),
+                         fi_num_passos=2, ff_limiar_dbz=36.0, ff_limiar_movimento_dbz=20.0)
+
+    # o fluxo viu o eco fraco (25 dBZ) ...
+    assert 25.0 == llst_campos[0][0, 5, 5]
+    # ... mas só o núcleo foi extrapolado
+    assert np.isinf(lt.previsao_dbz[0, 5, 5])
+    assert 45.0 == pytest.approx(float(np.nanmax(lt.previsao_dbz[0])), abs=0.01)
+
+# -------------------------------------------------------------------------------------
+def test_limiar_de_movimento_igual_ao_de_chuva_e_identico_a_none():
+    lnp = _eco_fraco_com_nucleo()
+    lt_radar = obc.GeometriaRadar(0., 0., 0., 16.)
+
+    lt_none = nc.gera_nowcast(lnp, lt_radar, fi_num_passos=2, ff_limiar_dbz=20.0)
+    lt_igual = nc.gera_nowcast(lnp, lt_radar, fi_num_passos=2, ff_limiar_dbz=20.0,
+                               ff_limiar_movimento_dbz=20.0)
+
+    assert np.array_equal(lt_none.previsao_dbz, lt_igual.previsao_dbz)
 
 # < the end >----------------------------------------------------------------------------

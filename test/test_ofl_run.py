@@ -4,9 +4,15 @@ Centro Logístico de Simulação Meteorológica
 Copyright (c) 1995-2026, Instituto de Controle do Espaço Aéreo
 
 test_ofl_run
-testes de ofl_run.sh/ofl_cron.sh: catálogo inacessível é erro (rc 1, nunca
-criado nem silenciado), catálogo sem pares gera aviso, e o ofl_cron.sh lê o
-ambiente local (ofl_env.sh) mesmo sob o ambiente mínimo do cron
+testes de ofl_run.sh: catálogo inacessível é erro (rc 1, nunca criado nem
+silenciado), catálogo sem pares gera aviso, e o cron pode chamá-lo direto:
+sob o ambiente mínimo do cron a configuração vem do cls.env
+
+2026.nov  mlabru  sem ofl_cron.sh/ofl_env.sh: o cron chama o ofl_run.sh
+                  direto, configuração pelo cls.env
+
+2026.nov  mlabru  falha de um par: processa_par retorna 1, ofl_run.sh sai com 1
+                  sem heartbeat (os outros pares seguem); heartbeat no sucesso
 
 2026.nov  mlabru  modo operacional: catálogo de teste com cappi_products;
                   --ultima-entrada, marcador last_input_, código 2 (série
@@ -23,11 +29,13 @@ ambiente local (ofl_env.sh) mesmo sob o ambiente mínimo do cron
 # < imports >----------------------------------------------------------------------------
 
 # python library
+import getpass
 import os
 import pathlib
 import shutil
 import sqlite3
 import subprocess
+import time
 
 # pytest
 import pytest
@@ -62,6 +70,22 @@ def _catalog(fpth_db: pathlib.Path, flst_produtos: list) -> pathlib.Path:
     lcon.close()
 
     return fpth_db
+
+# -------------------------------------------------------------------------------------
+def _ambiente_do_cron(fpth_tmp: pathlib.Path, fs_linhas_ofl: str) -> dict:
+    """
+    ambiente como o do cron (Debian): HOME/LOGNAME/SHELL e PATH=/usr/bin:/bin,
+    sem USER, sem CLS_*/OFL_* exportadas. A configuração da máquina fica no
+    cls.env padrão (HOME/.config/cls/cls.env): CLS_LIB/CLS_PYLIB do ambiente
+    dos testes (conftest.py) + fs_linhas_ofl.
+    """
+    lpth_cls_env = fpth_tmp / "home/.config/cls/cls.env"
+    lpth_cls_env.parent.mkdir(parents=True)
+    lpth_cls_env.write_text(f'CLS_LIB="{os.environ["CLS_LIB"]}"\n'
+                            f'CLS_PYLIB="{os.environ["CLS_PYLIB"]}"\n' + fs_linhas_ofl)
+
+    return {"HOME": str(fpth_tmp / "home"), "LOGNAME": getpass.getuser(),
+            "SHELL": "/bin/sh", "PATH": "/usr/bin:/bin"}
 
 # -------------------------------------------------------------------------------------
 def _run(fpth_tmp: pathlib.Path, fpth_db: pathlib.Path, fpth_venv: pathlib.Path = None) -> tuple:
@@ -262,6 +286,7 @@ def test_executa_optical_flow_passa_a_ultima_entrada_ao_oflmain(tmp_path):
     llst_args = lpth_args.read_text().splitlines()[0].split()
     assert "1792419023" == llst_args[llst_args.index("--ultima-entrada") + 1]
     assert "36" == llst_args[llst_args.index("--limiar-dbz") + 1]
+    assert "20" == llst_args[llst_args.index("--limiar-movimento-dbz") + 1]
     assert "--verify" not in llst_args
 
 # -------------------------------------------------------------------------------------
@@ -288,7 +313,8 @@ def test_marcador_avanca_no_sucesso_e_na_serie_invalida(tmp_path, fi_codigo_said
 
     lproc = _executa_funcoes(ldct_env, "processa_par CGU 250")
 
-    assert 0 == lproc.returncode, lproc.stderr
+    # falha do par (rc 1) chega ao ofl_run.sh; série inválida não é falha
+    assert (0 if fb_avanca else 1) == lproc.returncode, lproc.stderr
     # a última entrada é o observado mais novo (o interpolado é ignorado)
     llst_args = lpth_args.read_text().splitlines()[0].split()
     assert "1600" == llst_args[llst_args.index("--ultima-entrada") + 1]
@@ -303,6 +329,77 @@ def test_marcador_avanca_no_sucesso_e_na_serie_invalida(tmp_path, fi_codigo_said
     if 0 != fi_codigo_saida:
         lpth_gif = tmp_path / "ofl/data/output/CGU_250_now_opencv.gif"
         assert (CS_ROOT / "data/assets/no_cast.gif").read_bytes() == lpth_gif.read_bytes()
+
+# < códigos de saída e heartbeat >-------------------------------------------------------
+
+def _heartbeat(fpth_tmp: pathlib.Path) -> pathlib.Path:
+    return fpth_tmp / "ofl/data/state/ofl_run.ok"
+
+# -------------------------------------------------------------------------------------
+def _run_com_python_falso(fpth_tmp: pathlib.Path, fpth_db: pathlib.Path,
+                          fs_corpo_python: str) -> tuple:
+    """
+    roda o ofl_run.sh inteiro com um python3 falso (corpo sh fs_corpo_python)
+    e sem limite de idade; retorna (rc, log da aplicação)
+    """
+    lpth_bin = fpth_tmp / "bin"
+    lpth_bin.mkdir(exist_ok=True)
+    lpth_py = lpth_bin / "python3"
+    lpth_py.write_text("#!/bin/sh\n" + fs_corpo_python)
+    lpth_py.chmod(0o755)
+
+    ldct_env = _env_com_python_falso(fpth_tmp, lpth_bin, fpth_db)
+    ldct_env["OFL_CAPPI_DIR"] = str(fpth_tmp / "cappi")
+    ldct_env["OFL_VENV"] = str(fpth_tmp / "sem_venv")
+
+    lproc = subprocess.run(["bash", str(CS_ROOT / "ofl_run.sh")],
+                           env=ldct_env, capture_output=True, text=True)
+
+    return lproc.returncode, (fpth_tmp / "ofl/logs/ofl_main.log").read_text()
+
+# -------------------------------------------------------------------------------------
+def test_execucao_bem_sucedida_grava_heartbeat(tmp_path):
+    lpth_db = _catalog(tmp_path / "catalog.db", [])
+
+    li_rc, _ = _run(tmp_path, lpth_db)
+
+    assert 0 == li_rc
+    # "<epoch> <ISO UTC>"
+    ls_epoch, ls_iso = _heartbeat(tmp_path).read_text().split()
+    assert abs(time.time() - int(ls_epoch)) < 120
+    assert ls_iso.endswith("Z")
+
+# -------------------------------------------------------------------------------------
+def test_catalogo_com_erro_nao_grava_heartbeat(tmp_path):
+    li_rc, _ = _run(tmp_path, tmp_path / "nao" / "catalog.db")
+
+    assert 1 == li_rc
+    assert not _heartbeat(tmp_path).exists()
+
+# -------------------------------------------------------------------------------------
+def test_par_com_falha_sai_1_sem_heartbeat_e_os_outros_seguem(tmp_path):
+    # PCO falha (oflMain.py rc 1); CGU dá certo e tem o marcador avançado
+    lpth_db = _catalog(tmp_path / "catalog.db", [("CGU", 250, 1000), ("PCO", 400, 1000)])
+
+    li_rc, ls_log = _run_com_python_falso(
+        tmp_path, lpth_db, 'case "$*" in *"-r PCO"*) exit 1 ;; esac\nexit 0\n')
+
+    assert 1 == li_rc
+    assert "[error]: 1 de 2 pares falharam" in ls_log
+    assert not _heartbeat(tmp_path).exists()
+    assert "1000" == (tmp_path / "ofl/data/state/last_input_CGU_250").read_text().strip()
+    assert not (tmp_path / "ofl/data/state/last_input_PCO_400").exists()
+
+# -------------------------------------------------------------------------------------
+def test_serie_invalida_nao_e_falha(tmp_path):
+    # rc 2 do oflMain.py (série com buraco) = execução bem sucedida
+    lpth_db = _catalog(tmp_path / "catalog.db", [("CGU", 250, 1000)])
+
+    li_rc, ls_log = _run_com_python_falso(tmp_path, lpth_db, "exit 2\n")
+
+    assert 0 == li_rc
+    assert "pares falharam" not in ls_log
+    assert _heartbeat(tmp_path).is_file()
 
 # -------------------------------------------------------------------------------------
 def test_ativa_virtualenv(tmp_path):
@@ -332,27 +429,24 @@ def test_sem_virtualenv_avisa_e_segue(tmp_path):
     assert "[warn]: virtualenv inexistente" in ls_log
 
 # -------------------------------------------------------------------------------------
-def test_cron_le_ofl_env_sob_ambiente_minimo(tmp_path):
-    # cópia dos scripts para poder criar um ofl_env.sh sem tocar no repo
-    lpth_code = tmp_path / "code"
-    lpth_code.mkdir()
-    for lpth in CS_ROOT.glob("ofl_*.sh"):
-        shutil.copy(lpth, lpth_code)
-
+def test_cron_chama_o_ofl_run_direto_sob_ambiente_minimo(tmp_path):
+    # o crontab chama o ofl_run.sh direto; a configuração desta máquina vem
+    # só do cls.env (seção 25.oflow), como em produção
     lpth_db = _catalog(tmp_path / "catalog.db", [("CGU", 250, 1000)])
-    (lpth_code / "ofl_env.sh").write_text(f"OFL_PATH={tmp_path / 'ofl'}\n"
-                                          f"OFL_CATALOG_DB={lpth_db}\n"
-                                          f"OFL_CAPPI_DIR={tmp_path / 'cappi'}\n"
-                                          f"OFL_VENV={tmp_path / 'sem_venv'}\n")
+    ldct_env = _ambiente_do_cron(tmp_path,
+                                 f'OFL_PATH="${{OFL_PATH:-{tmp_path / "ofl"}}}"\n'
+                                 f'CLS_DBASE_FILE="{lpth_db}"\n'
+                                 f'CLS_CAPPI_DIR="{tmp_path / "cappi"}"\n'
+                                 f'OFL_VENV="{tmp_path / "sem_venv"}"\n')
 
-    # env vazio, como o cron (sem USER/HOME/OFL_*)
-    lproc = subprocess.run(["/bin/bash", str(lpth_code / "ofl_cron.sh")],
-                           env={}, capture_output=True, text=True)
+    lproc = subprocess.run(["/bin/bash", str(CS_ROOT / "ofl_run.sh")],
+                           env=ldct_env, capture_output=True, text=True)
 
-    assert 0 == lproc.returncode, lproc.stderr
+    assert 0 == lproc.returncode, lproc.stdout + lproc.stderr
     ls_log = (tmp_path / "ofl/logs/ofl_main.log").read_text()
     assert f"catálogo={lpth_db}" in ls_log
     assert "varredura concluída (1 pares)" in ls_log
+    assert (tmp_path / "ofl/data/state/ofl_run.ok").is_file()
 
 # -------------------------------------------------------------------------------------
 def test_no_main_carrega_as_funcoes_sem_executar(tmp_path):

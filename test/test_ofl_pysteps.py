@@ -88,4 +88,59 @@ def test_transforma_chuva_em_db():
     # o original não é alterado
     assert 10.0 == lnp_mm_h[0, 0, 0]
 
+# -------------------------------------------------------------------------------------
+def test_gera_nowcast_divide_o_movimento_pelo_intervalo_medio(ft_radar, monkeypatch):
+    # LK falso: 3 px/intervalo; intervalos de 1, 1,5 e 1,5 passo (média 4/3)
+    ldct_visto = {}
+
+    def _metodo(fs_nome):
+        if "lucaskanade" == fs_nome:
+            return lambda fnp: np.full((2,) + fnp.shape[1:], 3.0)
+        return None
+
+    def _extrapola(fnp_campo, fnp_v, fi_passos):
+        ldct_visto["v"] = fnp_v
+        return np.stack([fnp_campo] * fi_passos)
+
+    monkeypatch.setattr(nc.ps.motion, "get_method", _metodo)
+    monkeypatch.setattr(nc.ps.nowcasts, "get_method", lambda fs_nome: _extrapola)
+
+    lnp_refl = np.full((4, 10, 10), 45.0)
+    nc.gera_nowcast(lnp_refl, ft_radar, fi_num_passos=2, ft_intervalos_relativos=(1.0, 1.5, 1.5))
+
+    assert np.allclose(ldct_visto["v"], 3.0 / (4.0 / 3.0))
+
+# < limiar de movimento >---------------------------------------------------------------
+
+def _eco_fraco_com_nucleo() -> np.ndarray:
+    lnp = np.full((4, 32, 32), -32.0, dtype=np.float32)
+    lnp[:, 4:28, 4:28] = 25.0
+    lnp[:, 14:18, 14:18] = 45.0
+    return lnp
+
+# -------------------------------------------------------------------------------------
+def test_lucas_kanade_ve_o_campo_amplo_e_so_a_chuva_e_extrapolada(ft_radar, monkeypatch):
+    ldct_visto = {}
+
+    def _metodo(fs_nome):
+        def _lk(fnp_db):
+            ldct_visto["lk"] = fnp_db
+            return np.zeros((2,) + fnp_db.shape[1:])
+        return _lk
+
+    def _extrapola(fnp_campo, fnp_v, fi_passos):
+        ldct_visto["campo"] = fnp_campo
+        return np.stack([fnp_campo] * fi_passos)
+
+    monkeypatch.setattr(nc.ps.motion, "get_method", _metodo)
+    monkeypatch.setattr(nc.ps.nowcasts, "get_method", lambda fs_nome: _extrapola)
+
+    nc.gera_nowcast(_eco_fraco_com_nucleo(), ft_radar, fi_num_passos=2,
+                    ff_limiar_dbz=36.0, ff_limiar_movimento_dbz=20.0)
+
+    # o LK viu chuva no eco fraco; o campo extrapolado só tem o núcleo
+    assert ldct_visto["lk"][-1, 5, 5] > nc.CF_VALOR_ZERO_DB
+    assert 0.0 == ldct_visto["campo"][5, 5]
+    assert ldct_visto["campo"][15, 15] > 0.0
+
 # < the end >----------------------------------------------------------------------------

@@ -8,7 +8,7 @@ oflMain
 gera a previsão de curto prazo (nowcast) de UM par radar/alcance, com os
 três backends de optical flow (pysteps, rainymotion, opencv) rodando em
 paralelo, a partir de CAPPIs já prontos (catálogo SQLite + .npy, gerados
-pelo pipeline do 27.nowcast/04.dvl).
+pelo pipeline do 27.nowcast/cls.nowcast).
 
 dois modos de escolher as entradas:
   - operacional (--operacional / --ultima-entrada): os 4 CAPPIs OBSERVADOS
@@ -41,9 +41,27 @@ passageira); 1 nos demais erros.
 $ python oflMain.py --radar CGU --alcance 400 [--catalog catalog.db]
                     [--cappi-dir ./data/cappi] [--saida ./teste] [-p nowcast]
                     [--preset nwc400v2] [--limiar-dbz 36]
+                    [--limiar-movimento-dbz 20]
                     [--operacional [--ultima-entrada EPOCH]
                                    [--historico-previsoes DIR]]
                     [--quality-max 0] [--target EPOCH] [--verify]
+
+2026.nov  mlabru  --limiar-movimento-dbz (padrão OFL_LIMIAR_MOVIMENTO_DBZ ou
+                  20 dBZ): o movimento é estimado sobre o campo >= este
+                  limiar e só o campo >= --limiar-dbz é extrapolado (ver
+                  obc.aplica_limiares); gravado em referencia.json e
+                  verify.json ("limiar_movimento_dbz"). Igual ao
+                  --limiar-dbz = comportamento anterior.
+
+2026.nov  mlabru  passo NOMINAL: a previsão sai sempre em passos de
+                  CI_PASSO_PREVISAO_MINUTOS (10 min), e não mais no último
+                  intervalo arredondado (7..13 min, conforme o volume
+                  atrasasse); os backends recebem a duração real de cada
+                  intervalo em passos nominais (calcula_intervalos_relativos,
+                  TarefaBackend.intervalos_relativos) e normalizam o
+                  movimento por ela. Verificação com o limiar de chuva:
+                  persistência com o mesmo limiar e só os limiares >= ele
+                  (ov.verifica_previsoes(..., ff_limiar_dbz)).
 
 2026.nov  mlabru  painel de persistência no mosaico (ofl_persistencia, uma
                   tarefa a mais no Pool, só desenhada; referencia.json
@@ -163,6 +181,11 @@ MDCT_MODULOS_PAINEL = {
 # número de passos previstos por backend (6 x 10 min = 1 hora)
 CI_NUM_PASSOS_PREVISAO = 6
 
+# passo da previsão (minutos): sempre o nominal das séries do 27.nowcast. O
+# espaçamento real dos volumes (aceito em 600 ± 180 s) é compensado nos
+# backends pelos intervalos relativos (calcula_intervalos_relativos)
+CI_PASSO_PREVISAO_MINUTOS = oc.CI_PASSO_NOMINAL_SEGUNDOS // 60
+
 # dados da execução para o GIF montado (lido pelo oflMakGIF) e para a
 # verificação da passada seguinte (modo operacional)
 CS_ARQUIVO_REFERENCIA = "referencia.json"
@@ -191,6 +214,11 @@ class TarefaBackend(typing.NamedTuple):
     passo_minutos: int
     prefixo_saida: str
     limiar_dbz: float
+    # duração de cada intervalo entre entradas, em passos nominais
+    # (None = série regular; ver calcula_intervalos_relativos)
+    intervalos_relativos: typing.Optional[tuple] = None
+    # limiar do campo de movimento (None = o limiar de chuva)
+    limiar_movimento_dbz: typing.Optional[float] = None
 
 
 class ResultadoBackend(typing.NamedTuple):
@@ -286,9 +314,12 @@ def executa_backend(ft_tarefa: TarefaBackend) -> ResultadoBackend:
         # diretório <saida>/<backend>/
         pathlib.Path(ft_tarefa.prefixo_saida).parent.mkdir(parents=True, exist_ok=True)
 
-        lresultado = lmodulo_backend.gera_nowcast(ft_tarefa.refletividade_dbz, ft_tarefa.radar,
-                                                  fi_num_passos=ft_tarefa.num_passos,
-                                                  ff_limiar_dbz=ft_tarefa.limiar_dbz)
+        lresultado = lmodulo_backend.gera_nowcast(
+            ft_tarefa.refletividade_dbz, ft_tarefa.radar,
+            fi_num_passos=ft_tarefa.num_passos,
+            ff_limiar_dbz=ft_tarefa.limiar_dbz,
+            ft_intervalos_relativos=ft_tarefa.intervalos_relativos,
+            ff_limiar_movimento_dbz=ft_tarefa.limiar_movimento_dbz)
 
         # só os backends são verificados/guardados; um painel só é desenhado
         if ls_nome_backend in MDCT_MODULOS_BACKEND:
@@ -341,6 +372,14 @@ def arg_parse() -> argparse.Namespace:
                          help="limiar de chuva (dBZ): abaixo dele o pixel não entra no "
                               "nowcast; padrão OFL_LIMIAR_CHUVA_DBZ ou "
                               f"{obc.CF_LIMIAR_CHUVA_DBZ_PADRAO:g}; <= -32 desliga")
+    lparser.add_argument("--limiar-movimento-dbz", type=float,
+                         default=os.environ.get("OFL_LIMIAR_MOVIMENTO_DBZ",
+                                                f"{obc.CF_LIMIAR_MOVIMENTO_DBZ_PADRAO:g}"),
+                         help="limiar do campo de movimento (dBZ): o optical flow usa os "
+                              "pixels >= ele; só os >= --limiar-dbz são extrapolados. "
+                              "Padrão OFL_LIMIAR_MOVIMENTO_DBZ ou "
+                              f"{obc.CF_LIMIAR_MOVIMENTO_DBZ_PADRAO:g}; acima de "
+                              "--limiar-dbz vale o --limiar-dbz (= um limiar só)")
     lparser.add_argument("--operacional", action="store_true",
                          help="entradas = os 4 CAPPIs observados mais recentes "
                               "(cappi_products), em vez de uma linha de sequences")
@@ -361,6 +400,10 @@ def arg_parse() -> argparse.Namespace:
                               "e grava verify.json")
 
     largs = lparser.parse_args()
+
+    # acima do limiar de chuva não faz sentido (ver obc.resolve_limiar_de_movimento)
+    largs.limiar_movimento_dbz = obc.resolve_limiar_de_movimento(largs.limiar_movimento_dbz,
+                                                                 largs.limiar_dbz)
 
     if largs.ultima_entrada is not None:
         largs.operacional = True
@@ -521,30 +564,36 @@ def monta_geometria_radar(fconexao: sqlite3.Connection, fs_radar: str,
                               raio_mapa_km=oc.calcula_raio_da_grade_km(ft_shape_pilha))
 
 # -------------------------------------------------------------------------------------
-def calcula_passo_minutos(flst_timestamps: list) -> int:
+def calcula_intervalos_relativos(flst_timestamps: list) -> tuple:
     """
-    intervalo (minutos inteiros) entre os dois últimos CAPPIs de entrada --
-    é também o passo da previsão. Nas séries do 27.nowcast é ~10 min (o
-    radar oscila entre ~586 e ~622 s).
+    duração de cada intervalo entre CAPPIs de entrada consecutivos, em
+    passos nominais (oc.CI_PASSO_NOMINAL_SEGUNDOS): 588 s -> 0.98, 780 s
+    -> 1.3. Os backends dividem o movimento medido em cada intervalo por
+    esse valor, para que ele vire "pixels por passo nominal" -- a previsão
+    sai sempre em passos de CI_PASSO_PREVISAO_MINUTOS.
 
     :param flst_timestamps: timestamps de entrada (epoch UTC), em ordem
 
-    :returns: passo em minutos (no mínimo 1)
+    :returns: tupla com len(flst_timestamps) - 1 valores
     """
-    li_segundos = flst_timestamps[-1] - flst_timestamps[-2]
+    llst_intervalos = []
 
-    li_minutos = int(round(li_segundos / 60.0))
+    for li_anterior, li_seguinte in zip(flst_timestamps[:-1], flst_timestamps[1:]):
+        llst_intervalos.append((li_seguinte - li_anterior) / float(oc.CI_PASSO_NOMINAL_SEGUNDOS))
 
-    return max(1, li_minutos)
+    return tuple(llst_intervalos)
 
 # -------------------------------------------------------------------------------------
 def monta_tarefas(fargs: argparse.Namespace, fnp_pilha_dbz: np.ndarray,
-                  ft_radar: obc.GeometriaRadar, fi_passo_minutos: int) -> list:
+                  ft_radar: obc.GeometriaRadar, fi_passo_minutos: int,
+                  ft_intervalos_relativos: typing.Optional[tuple]=None) -> list:
     """
     passo 4a: uma tarefa por backend disponível, mais o painel de
     persistência (o primeiro). Entradas idênticas; saída de cada um no seu
     subdiretório <saida>/<nome>/, para que frames de backends diferentes
     nunca se misturem no mesmo GIF.
+
+    :param ft_intervalos_relativos: ver calcula_intervalos_relativos
 
     :returns: lista de TarefaBackend
     """
@@ -560,7 +609,9 @@ def monta_tarefas(fargs: argparse.Namespace, fnp_pilha_dbz: np.ndarray,
                                           num_passos=CI_NUM_PASSOS_PREVISAO,
                                           passo_minutos=fi_passo_minutos,
                                           prefixo_saida=str(lpth_prefixo),
-                                          limiar_dbz=fargs.limiar_dbz))
+                                          limiar_dbz=fargs.limiar_dbz,
+                                          intervalos_relativos=ft_intervalos_relativos,
+                                          limiar_movimento_dbz=fargs.limiar_movimento_dbz))
     return llst_tarefas
 
 # -------------------------------------------------------------------------------------
@@ -654,6 +705,7 @@ def grava_referencia(fargs: argparse.Namespace, fdct_sequencia: dict,
                        "preset": fdct_sequencia.get("preset"),
                        "modo": ls_modo,
                        "limiar_dbz": fargs.limiar_dbz,
+                       "limiar_movimento_dbz": fargs.limiar_movimento_dbz,
                        "referencia": fdct_sequencia["input_4"],
                        "target": fdct_sequencia["target"],
                        "timestep_min": fi_passo_minutos,
@@ -726,7 +778,8 @@ def verifica_contra_target(fargs: argparse.Namespace, fdct_sequencia: dict,
                                           fi_passo_minutos)
 
     ldct_resultado = ov.verifica_previsoes(ldct_previsoes, fnp_ultima_entrada_dbz,
-                                           oc.carrega_cappi(lpth_observado), li_passo)
+                                           oc.carrega_cappi(lpth_observado), li_passo,
+                                           fargs.limiar_dbz)
 
     # dados da execução, para identificar a linha no histórico (.jsonl)
     ldct_resultado.update({"radar": fargs.radar,
@@ -734,6 +787,7 @@ def verifica_contra_target(fargs: argparse.Namespace, fdct_sequencia: dict,
                            "preset": ls_preset,
                            "quality": fdct_sequencia.get("quality"),
                            "limiar_dbz": fargs.limiar_dbz,
+                           "limiar_movimento_dbz": fargs.limiar_movimento_dbz,
                            "target": fdct_sequencia["target"],
                            "timestep_min": fi_passo_minutos})
 
@@ -797,9 +851,12 @@ def _verifica_previsao_guardada(fargs: argparse.Namespace, ft_entrada: ofh.Previ
                       f"ausente ({lpth_persistencia.name}); lead +{fi_lead} não verificado.")
         return None
 
+    # o limiar com que AQUELA previsão foi feita (pode ter mudado desde então)
+    lf_limiar_dbz = ft_entrada.dados_referencia.get("limiar_dbz", fargs.limiar_dbz)
+
     ldct_resultado = ov.verifica_previsoes(ofh.carrega_previsoes(ft_entrada),
                                            oc.carrega_cappi(lpth_persistencia),
-                                           fnp_observado_dbz, fi_lead)
+                                           fnp_observado_dbz, fi_lead, lf_limiar_dbz)
 
     ldct_resultado["referencia"] = ft_entrada.referencia
 
@@ -863,9 +920,9 @@ def verifica_historico(fargs: argparse.Namespace, fdct_serie: dict,
                              "quality": 0,
                              "modo": "operacional",
                              "limiar_dbz": fargs.limiar_dbz,
+                             "limiar_movimento_dbz": fargs.limiar_movimento_dbz,
                              "target": li_observado,
-                             "timestep_min": calcula_passo_minutos(
-                                 oc.lista_timestamps_de_entrada(fdct_serie))})
+                             "timestep_min": CI_PASSO_PREVISAO_MINUTOS})
 
     ov.grava_json(ldct_verificacao, pathlib.Path(fargs.saida) / "verify.json")
 
@@ -953,9 +1010,11 @@ def main() -> int:
                     "(opencv/pysteps/rainymotion todos ausentes).")
         return CI_SAIDA_ERRO
 
-    li_passo_minutos = calcula_passo_minutos(oc.lista_timestamps_de_entrada(ldct_sequencia))
+    # passo da previsão sempre nominal; o espaçamento real vai aos backends
+    li_passo_minutos = CI_PASSO_PREVISAO_MINUTOS
+    lt_intervalos = calcula_intervalos_relativos(oc.lista_timestamps_de_entrada(ldct_sequencia))
 
-    llst_tarefas = monta_tarefas(largs, lnp_pilha_dbz, lt_radar, li_passo_minutos)
+    llst_tarefas = monta_tarefas(largs, lnp_pilha_dbz, lt_radar, li_passo_minutos, lt_intervalos)
     ldct_referencia = grava_referencia(largs, ldct_sequencia, li_passo_minutos, llst_tarefas)
 
     llst_resultados = executa_backends_em_paralelo(llst_tarefas)

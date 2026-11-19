@@ -20,16 +20,24 @@
 #     -> grava o marcador last_input_<R>_<A> (se deu certo ou se a série
 #        é inválida)
 #
-# CUIDADO com "set -e" (ligado pelo ofl_run.sh): processa_par roda em
-# background e o ofl_run.sh espera por ele com "wait -n". Se processa_par
-# terminar com código != 0, o "wait -n" falha e o set -e ABORTA a varredura
-# inteira. Por isso todo caminho normal ("nada a fazer" incluído) termina
-# com "return 0".
+# códigos de processa_par: 0 = ok ("nada a fazer" e série inválida
+# incluídos); 1 = falha do par (consulta ao catálogo, ou oflMain.py com
+# código diferente de 0 e de OFL_SAIDA_SEM_SERIE_VALIDA). processa_par roda
+# em background e o ofl_run.sh o colhe com "wait -n || <conta a falha>" --
+# sempre dentro de um "||": um "wait -n" solto que falhasse, com o "set -e"
+# do ofl_run.sh, ABORTARIA a varredura inteira.
+#
+# 2026.nov  mlabru  processa_par retorna 1 na falha do par (o ofl_run.sh conta
+#                   as falhas, sai com 1 e não grava o heartbeat); falha da
+#                   consulta da última entrada é erro, não "nenhum CAPPI"
 #
 # 2026.nov  mlabru  verificação tardia de todos os leads: com OFL_VERIFY,
 #                   --historico-previsoes data/state/hist_<R>_<A>/ (o
 #                   oflMain.py guarda e verifica); removido o
 #                   guarda_previsao_para_verificacao (state/prev_<R>_<A>/)
+#
+# 2026.nov  mlabru  executa_optical_flow passa --limiar-movimento-dbz
+#                   (OFL_LIMIAR_MOVIMENTO_DBZ)
 #
 # 2026.nov  mlabru  executa_optical_flow passa --limiar-dbz (OFL_LIMIAR_CHUVA_DBZ)
 #
@@ -181,7 +189,7 @@ ativa_virtualenv()
 # -------------------------------------------------------------------------------------
 # filtro SQL dos CAPPIs que podem ser entrada do nowcast operacional: só
 # volumes observados (não interpolados) já prontos (status 2 = DONE no
-# 27.nowcast/04.dvl/apps/work/nwc_database.py). Mesmo critério de
+# 27.nowcast/cls.nowcast/apps/work/nwc_database.py). Mesmo critério de
 # ofl_catalog.busca_entradas_operacionais.
 #
 OFL_SQL_CAPPI_OBSERVADO="origin='observed' AND status=2"
@@ -423,6 +431,7 @@ executa_optical_flow()
         python3 "${OFL_LIB_DIR}/apps/oflMain.py" \
         -r "${ls_radar}" -a "${li_alcance}" --ultima-entrada "${ls_entrada}" \
         --limiar-dbz "${OFL_LIMIAR_CHUVA_DBZ}" \
+        --limiar-movimento-dbz "${OFL_LIMIAR_MOVIMENTO_DBZ}" \
         --catalog "${OFL_CATALOG_DB}" --cappi-dir "${OFL_CAPPI_DIR}" \
         -p "${ls_prefixo}" -s "${ls_diretorio_temporario}" "${larr_opcao_verify[@]}" \
         >> "${OFL_LOG_APP}" 2>> "${OFL_LOG_ERR}" || li_codigo_saida=$?
@@ -622,8 +631,8 @@ gera_gifs()
 # < processamento de um par >----------------------------------------------------------
 
 # -------------------------------------------------------------------------------------
-# corpo de processa_par, já com o lock do par. Todo caminho normal termina
-# com "return 0" (ver CUIDADO com set -e no topo do arquivo).
+# corpo de processa_par, já com o lock do par. Retorna 0 se deu certo ou
+# não havia nada a fazer, 1 se o par falhou (ver códigos no topo do arquivo).
 #
 # uso: processa_par_com_lock <radar> <alcance> <prefixo>
 #
@@ -632,7 +641,10 @@ processa_par_com_lock()
     local ls_radar="$1" li_alcance="$2" ls_prefixo="$3"
 
     local ls_entrada
-    ls_entrada=$(busca_ultima_entrada "${ls_radar}" "${li_alcance}")
+    if ! ls_entrada=$(busca_ultima_entrada "${ls_radar}" "${li_alcance}"); then
+        log "[error]: falha ao consultar a última entrada de ${ls_prefixo} (ver ${OFL_LOG_ERR})."
+        return 1
+    fi
 
     if [ -z "${ls_entrada}" ]; then
         log "[info]: nenhum CAPPI observado catalogado para ${ls_prefixo}."
@@ -674,6 +686,11 @@ processa_par_com_lock()
 
     log "[info]: processamento de ${ls_prefixo} concluído."
 
+    # falha (passageira ou não) do oflMain.py: o ofl_run.sh a conta
+    if (( 0 != li_codigo_saida && OFL_SAIDA_SEM_SERIE_VALIDA != li_codigo_saida )); then
+        return 1
+    fi
+
     return 0
 
 } # processa_par_com_lock
@@ -681,7 +698,9 @@ processa_par_com_lock()
 # -------------------------------------------------------------------------------------
 # gera o nowcast e os GIFs de um par radar/alcance, se houver volume
 # observado novo e recente. Um lock por par (descritor 300) garante que dois
-# processos nunca trabalhem no mesmo par ao mesmo tempo.
+# processos nunca trabalhem no mesmo par ao mesmo tempo (par ocupado = 0).
+#
+# retorna o código de processa_par_com_lock (1 = falha do par)
 #
 # uso: processa_par <radar> <alcance>
 #
@@ -699,12 +718,13 @@ processa_par()
         return 0
     fi
 
-    processa_par_com_lock "${ls_radar}" "${li_alcance}" "${ls_prefixo}"
+    local li_codigo=0
+    processa_par_com_lock "${ls_radar}" "${li_alcance}" "${ls_prefixo}" || li_codigo=$?
 
     # libera o lock fechando o descritor
     exec 300>&-
 
-    return 0
+    return "${li_codigo}"
 
 } # processa_par
 

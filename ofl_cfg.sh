@@ -7,12 +7,17 @@
 # pipefail": quem faz o source já escolheu as próprias opções de shell.
 #
 # variáveis marcadas [env] podem ser trocadas por variável de ambiente
-# (export antes de rodar, ou no ofl_env.sh lido pelo ofl_cron.sh). As
+# (export antes de rodar, ou no cls.env da instalação, seção 25.oflow). As
 # demais são fixas.
 #
 # ATENÇÃO: os nomes OFL_PATH, OFL_CATALOG_DB, OFL_CAPPI_DIR,
 # OFL_AGE_MAX_SECS, OFL_TIMEOUT_SECS e OFL_VERIFY são usados pelo ambiente
 # de teste (cls.test/tst_setup.sh). Não renomear.
+#
+# 2026.nov  mlabru  sobreposições locais só pelo cls.env (saiu o ofl_env.sh)
+#
+# 2026.nov  mlabru  heartbeat OFL_RUN_OK_FILE e o limite OFL_CHECK_MAX_AGE_MIN
+#                   (ofl_check.sh), como no 21.mvol
 #
 # 2026.nov  mlabru  cls_setup_pythonpath: pacote Python comum (cls_common)
 #                   por CLS_PYLIB, no lugar dos symlinks apps/{dbase,radar,util}
@@ -29,6 +34,12 @@
 #                     CLS_LIB, com o symlink ao lado do script como reserva
 #                   - prefixo met -> cls (cls_log, cls_check_test_env,
 #                     CLS_ENV, CLS_TST_ROOT)
+#
+# 2026.nov  mlabru  OFL_OPENCV_TEXTURA_MINIMA (máscara de confiança do fluxo do
+#                   opencv, padrão 2)
+#
+# 2026.nov  mlabru  OFL_LIMIAR_MOVIMENTO_DBZ (limiar do campo de movimento,
+#                   padrão 20 dBZ)
 #
 # 2026.nov  mlabru  OFL_OPENCV_PARES_FLUXO (média do movimento do opencv)
 #
@@ -149,11 +160,23 @@ OFL_TIMEOUT_SECS="${OFL_TIMEOUT_SECS:-60}"
 # deixa só os núcleos convectivos; <= -32 desliga (comportamento anterior)
 OFL_LIMIAR_CHUVA_DBZ="${OFL_LIMIAR_CHUVA_DBZ:-36}"
 
+# [env] limiar do campo de MOVIMENTO (dBZ): o optical flow é estimado sobre
+# os pixels >= ele (o campo amplo, mais estável que os núcleos); só os >=
+# OFL_LIMIAR_CHUVA_DBZ são extrapolados (oflMain.py --limiar-movimento-dbz).
+# Igual a OFL_LIMIAR_CHUVA_DBZ = um limiar só (comportamento anterior).
+OFL_LIMIAR_MOVIMENTO_DBZ="${OFL_LIMIAR_MOVIMENTO_DBZ:-20}"
+
 # [env] backend opencv: quantos pares de frames consecutivos entram na média
 # (ponderada 1:2:3, o mais recente pesa mais) do movimento. 3 = todos os
 # pares das 4 entradas; 1 = só o último par (comportamento até 2026.nov).
 # Exportada: o oflMain.py e os processos dos backends a herdam.
 export OFL_OPENCV_PARES_FLUXO="${OFL_OPENCV_PARES_FLUXO:-3}"
+
+# [env] backend opencv: textura mínima (tons de cinza por pixel) para o fluxo
+# de Farnebäck de um pixel ser confiável; abaixo dela (eco fraco e liso,
+# onde ele devolve ~0) o fluxo vem dos vizinhos confiáveis. 0 = só a
+# máscara de eco (comportamento até 2026.nov). Exportada, como a anterior.
+export OFL_OPENCV_TEXTURA_MINIMA="${OFL_OPENCV_TEXTURA_MINIMA:-2}"
 
 # [env] true = verifica o nowcast (oflMain.py --verify: no modo operacional,
 # as previsões das passadas anteriores, leads +1..+6, contra o volume mais
@@ -166,6 +189,15 @@ OFL_MAX_PARES_EM_PARALELO=3
 # lock de instância: impede duas execuções do ofl_run.sh ao mesmo tempo
 # (o cron disparou de novo antes da anterior terminar)
 OFL_INSTANCE_LOCK="${OFL_STATE}/.ofl.lock"
+
+# heartbeat: último sucesso do ofl_run.sh (cls_heartbeat), conferido pelo
+# ofl_check.sh (monitoramento). Um cron parado, ou que só falha, deixa o
+# heartbeat envelhecer além de OFL_CHECK_MAX_AGE_MIN
+OFL_RUN_OK_FILE="${OFL_STATE}/ofl_run.ok"
+
+# [env] idade máxima (min) do heartbeat antes do ofl_check.sh dar CRITICAL
+# (padrão: 30 = seis execuções perdidas do */5 do crontab)
+OFL_CHECK_MAX_AGE_MIN="${OFL_CHECK_MAX_AGE_MIN:-30}"
 
 # < backends e GIFs >------------------------------------------------------------------
 

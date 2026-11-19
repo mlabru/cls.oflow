@@ -21,6 +21,9 @@ import json
 # numPy
 import numpy as np
 
+# pytest
+import pytest
+
 # model
 import work.ofl_verify as ov
 
@@ -98,6 +101,57 @@ def test_calcula_metricas_mae_eco_perdido_custa_ate_o_limiar_de_eco():
 
     assert 30.0 == ldct["mae_dbz"]
     assert -30.0 == ldct["bias_dbz"]
+
+# < limiar de chuva dos backends >-------------------------------------------------------
+
+@pytest.mark.parametrize("ff_limiar, ft_esperado", [(None, (20.0, 30.0, 36.0)),
+                                                    (-32.0, (20.0, 30.0, 36.0)),
+                                                    (20.0, (20.0, 30.0, 36.0)),
+                                                    (25.0, (30.0, 36.0)),
+                                                    (36.0, (36.0,)),
+                                                    (40.0, (40.0,))])
+def test_limiares_verificaveis(ff_limiar, ft_esperado):
+    assert ft_esperado == ov.limiares_verificaveis(ff_limiar)
+
+# -------------------------------------------------------------------------------------
+def test_limiar_de_eco():
+    assert ov.CF_ECHO_DBZ == ov.limiar_de_eco(None)
+    assert ov.CF_ECHO_DBZ == ov.limiar_de_eco(-32.0)
+    assert 36.0 == ov.limiar_de_eco(36.0)
+
+# -------------------------------------------------------------------------------------
+def test_persistencia_recebe_o_limiar_dos_backends():
+    # observado = eco fraco (25 dBZ) em toda a área + núcleo de 45 dBZ;
+    # backend com limiar 36 prevê só o núcleo, igual à persistência limitada
+    lnp_obs = np.full((5, 5), 25.0)
+    lnp_obs[2, 2] = 45.0
+    lnp_prev = np.full((1, 5, 5), -np.inf)
+    lnp_prev[0, 2, 2] = 45.0
+
+    ldct = ov.verifica_previsoes({"opencv": lnp_prev}, lnp_obs, lnp_obs, 1, 36.0)
+
+    for ldct_m in (ldct["backends"]["opencv"], ldct["persistencia"]):
+        assert ["36"] == list(ldct_m["limiares"])
+        assert 1.0 == ldct_m["limiares"]["36"]["csi"]
+        # o eco fraco (< limiar) não conta como erro: só o núcleo é "eco"
+        assert 1 == ldct_m["pixels_eco"]
+        assert 0.0 == ldct_m["mae_dbz"]
+
+    # o máximo observado continua o do CAPPI bruto
+    assert 45.0 == ldct["persistencia"]["max_obs"]
+
+# -------------------------------------------------------------------------------------
+def test_limiar_desligado_e_igual_a_sem_limiar():
+    lrng = np.random.default_rng(3)
+    lnp_obs = lrng.uniform(-32, 50, size=(12, 12))
+    lnp_obs[0, :] = np.nan
+    lnp_ult = lrng.uniform(-32, 50, size=(12, 12))
+    lnp_prev = lrng.uniform(-32, 50, size=(2, 12, 12))
+
+    ldct_sem = ov.verifica_previsoes({"x": lnp_prev}, lnp_ult, lnp_obs, 1)
+    ldct_m32 = ov.verifica_previsoes({"x": lnp_prev}, lnp_ult, lnp_obs, 1, -32.0)
+
+    assert ldct_sem == ldct_m32
 
 # < verifica_previsoes / grava_json >----------------------------------------------------
 

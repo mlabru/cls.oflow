@@ -30,9 +30,25 @@ métricas (só nos pixels cobertos pelo radar no target, i.e. não-NaN):
 a persistência (último input repetido) é avaliada com as mesmas métricas,
 como referência: um nowcast que não supera a persistência não agrega nada.
 
+limiar de chuva: os backends só veem os pixels >= limiar_dbz (o resto é
+"sem chuva"). Para a comparação ser justa, a persistência recebe o mesmo
+limiar, só são avaliados os limiares de CT_LIMIARES_DBZ >= limiar_dbz
+(limiares_verificaveis) e o "eco" de MAE/bias começa em
+max(CF_ECHO_DBZ, limiar_dbz) (limiar_de_eco).
+
 ATENÇÃO: as chaves do JSON gravado ("lead", "backends", "persistencia",
 "limiares", "csi", ...) são lidas por cls.test/tst_report.sh.
 Não renomear.
+
+2026.nov  mlabru  verificação coerente com o limiar de chuva dos backends
+                  (verifica_previsoes(..., ff_limiar_dbz)): os backends só
+                  recebem pixels >= limiar, então (a) a persistência passa a
+                  ter o mesmo limiar (antes era o CAPPI bruto e "ganhava"
+                  sempre em 20/30 dBZ); (b) só entram os limiares de
+                  CT_LIMIARES_DBZ >= limiar (com 36 dBZ, só "36"; abaixo
+                  disso o backend não tem como acertar); (c) MAE/bias contam
+                  como eco só >= max(CF_ECHO_DBZ, limiar). Limiar <= -32
+                  (desligado) = comportamento anterior.
 
 2026.nov  mlabru  FSS por limiar e escala (CT_ESCALAS_FSS_KM), em
                   limiares.<limiar>.fss.<escala_km> -- chaves novas; as
@@ -105,6 +121,67 @@ def calcula_passo_do_target(fi_timestamp_ultima_entrada: int, fi_timestamp_targe
     li_passo = int(round(lf_passos_ate_target))
 
     return max(1, li_passo)
+
+# < limiar de chuva dos backends >-------------------------------------------------------
+
+def limiares_verificaveis(ff_limiar_dbz: typing.Optional[float]) -> tuple:
+    """
+    limiares das métricas categóricas que um backend com limiar de chuva
+    ff_limiar_dbz tem como acertar: os de CT_LIMIARES_DBZ >= ff_limiar_dbz.
+    Abaixo do limiar o backend não prevê nada, e a métrica só mediria isso.
+
+    :param ff_limiar_dbz: limiar de chuva dos backends (None = sem limiar)
+
+    :returns: tupla de limiares (dBZ); se nenhum de CT_LIMIARES_DBZ servir
+              (limiar acima de todos), só o próprio limiar
+    """
+    if ff_limiar_dbz is None:
+        return CT_LIMIARES_DBZ
+
+    llst_limiares = []
+
+    for lf_limiar in CT_LIMIARES_DBZ:
+        if lf_limiar >= ff_limiar_dbz:
+            llst_limiares.append(lf_limiar)
+
+    if not llst_limiares:
+        return (float(ff_limiar_dbz),)
+
+    return tuple(llst_limiares)
+
+# -------------------------------------------------------------------------------------
+def limiar_de_eco(ff_limiar_dbz: typing.Optional[float]) -> float:
+    """
+    a partir de que valor (dBZ) um pixel conta como "eco" para MAE/bias:
+    CF_ECHO_DBZ, ou o limiar de chuva dos backends, se for maior.
+
+    :param ff_limiar_dbz: limiar de chuva dos backends (None = sem limiar)
+
+    :returns: limiar de eco (dBZ)
+    """
+    if ff_limiar_dbz is None:
+        return CF_ECHO_DBZ
+
+    return max(CF_ECHO_DBZ, float(ff_limiar_dbz))
+
+# -------------------------------------------------------------------------------------
+def aplica_limiar_na_persistencia(fnp_campo_dbz: np.ndarray,
+                                  ff_limiar_dbz: typing.Optional[float]) -> np.ndarray:
+    """
+    a persistência com o mesmo limiar de chuva dos backends: abaixo dele o
+    pixel vira NaN ("sem chuva"; o piso é aplicado depois, em
+    calcula_metricas). Igual ao painel de persistência (ofl_persistencia).
+
+    :param fnp_campo_dbz: último CAPPI de entrada (dBZ, NaN fora da cobertura)
+    :param ff_limiar_dbz: limiar (None ou <= CF_PISO_DBZ: campo intacto)
+
+    :returns: cópia com NaN abaixo do limiar (ou o próprio campo)
+    """
+    if ff_limiar_dbz is None or ff_limiar_dbz <= CF_PISO_DBZ:
+        return fnp_campo_dbz
+
+    with np.errstate(invalid="ignore"):
+        return np.where(fnp_campo_dbz >= ff_limiar_dbz, fnp_campo_dbz, np.nan)
 
 # -------------------------------------------------------------------------------------
 def _razao_ou_none(ff_numerador: float, ff_denominador: float) -> typing.Optional[float]:
@@ -233,27 +310,30 @@ def calcula_fss_por_escala(fnp_previsto_dbz: np.ndarray, fnp_observado_dbz: np.n
 
 # -------------------------------------------------------------------------------------
 def calcula_metricas_continuas(fnp_previsto_dbz: np.ndarray,
-                               fnp_observado_dbz: np.ndarray) -> dict:
+                               fnp_observado_dbz: np.ndarray,
+                               ff_limiar_eco_dbz: float=CF_ECHO_DBZ) -> dict:
     """
     MAE e bias (dBZ) só nos pixels com eco em algum dos dois campos -- senão
     o céu limpo (a maioria dos pixels) dilui tudo para ~0.
 
     abaixo do limiar de eco o valor conta como o próprio limiar, para que um
-    eco perdido custe no máximo (eco - CF_ECHO_DBZ).
+    eco perdido custe no máximo (eco - ff_limiar_eco_dbz).
 
     :param fnp_previsto_dbz: pixels previstos (1D, só os cobertos, com piso)
     :param fnp_observado_dbz: pixels observados (1D, mesmos pixels)
+    :param ff_limiar_eco_dbz: a partir daqui o pixel é "eco" (ver limiar_de_eco)
 
     :returns: {"pixels_eco", "mae_dbz", "bias_dbz"} (None se não há eco)
     """
-    lnp_tem_eco = (fnp_observado_dbz >= CF_ECHO_DBZ) | (fnp_previsto_dbz >= CF_ECHO_DBZ)
+    lnp_tem_eco = ((fnp_observado_dbz >= ff_limiar_eco_dbz) |
+                   (fnp_previsto_dbz >= ff_limiar_eco_dbz))
     li_pixels_eco = int(lnp_tem_eco.sum())
 
     if 0 == li_pixels_eco:
         return {"pixels_eco": 0, "mae_dbz": None, "bias_dbz": None}
 
-    lnp_previsto_limitado = np.maximum(fnp_previsto_dbz[lnp_tem_eco], CF_ECHO_DBZ)
-    lnp_observado_limitado = np.maximum(fnp_observado_dbz[lnp_tem_eco], CF_ECHO_DBZ)
+    lnp_previsto_limitado = np.maximum(fnp_previsto_dbz[lnp_tem_eco], ff_limiar_eco_dbz)
+    lnp_observado_limitado = np.maximum(fnp_observado_dbz[lnp_tem_eco], ff_limiar_eco_dbz)
 
     lnp_erro_dbz = lnp_previsto_limitado - lnp_observado_limitado
 
@@ -265,7 +345,8 @@ def calcula_metricas_continuas(fnp_previsto_dbz: np.ndarray,
 
 # -------------------------------------------------------------------------------------
 def calcula_metricas(fnp_previsto_dbz: np.ndarray, fnp_observado_dbz: np.ndarray,
-                     ft_limiares_dbz: tuple=CT_LIMIARES_DBZ) -> dict:
+                     ft_limiares_dbz: tuple=CT_LIMIARES_DBZ,
+                     ff_limiar_eco_dbz: float=CF_ECHO_DBZ) -> dict:
     """
     compara um campo previsto com o observado (ambos em dBZ, 2D, mesma grade).
 
@@ -274,6 +355,7 @@ def calcula_metricas(fnp_previsto_dbz: np.ndarray, fnp_observado_dbz: np.ndarray
     :param fnp_previsto_dbz: campo previsto
     :param fnp_observado_dbz: campo observado (target)
     :param ft_limiares_dbz: limiares das métricas categóricas
+    :param ff_limiar_eco_dbz: "eco" de MAE/bias (ver limiar_de_eco)
 
     :returns: {"pixels", "max_obs", "max_prev", "limiares": {"20": {...,
                "fss": {"1": ..., "5": ...}}, ...}, "pixels_eco", "mae_dbz",
@@ -305,27 +387,38 @@ def calcula_metricas(fnp_previsto_dbz: np.ndarray, fnp_observado_dbz: np.ndarray
 
         ldct_metricas["limiares"][ls_chave_limiar] = ldct_limiar
 
-    ldct_metricas.update(calcula_metricas_continuas(lnp_previsto, lnp_observado))
+    ldct_metricas.update(calcula_metricas_continuas(lnp_previsto, lnp_observado,
+                                                    ff_limiar_eco_dbz))
 
     return ldct_metricas
 
 # -------------------------------------------------------------------------------------
 def verifica_previsoes(fdct_previsoes: dict, fnp_ultima_entrada_dbz: np.ndarray,
-                       fnp_observado_dbz: np.ndarray, fi_passo: int) -> dict:
+                       fnp_observado_dbz: np.ndarray, fi_passo: int,
+                       ff_limiar_dbz: typing.Optional[float]=None) -> dict:
     """
     avalia cada backend no passo fi_passo contra o observado, mais a
     persistência (o último CAPPI de entrada usado como "previsão").
+
+    com ff_limiar_dbz (o limiar de chuva dos backends), a persistência
+    recebe o mesmo limiar e só os limiares verificáveis entram (ver
+    limiares_verificaveis / limiar_de_eco); None = sem limiar (todos os
+    CT_LIMIARES_DBZ, persistência bruta).
 
     :param fdct_previsoes: nome do backend -> previsão (passos, linhas,
                            colunas) em dBZ
     :param fnp_ultima_entrada_dbz: último CAPPI de entrada (persistência)
     :param fnp_observado_dbz: CAPPI observado do target
     :param fi_passo: passo a avaliar (1 = primeiro passo previsto)
+    :param ff_limiar_dbz: limiar de chuva dos backends (None = sem limiar)
 
     :returns: {"lead": fi_passo, "backends": {nome: métricas},
                "persistencia": métricas}
     """
     ldct_resultado = {"lead": fi_passo, "backends": {}}
+
+    lt_limiares = limiares_verificaveis(ff_limiar_dbz)
+    lf_limiar_eco = limiar_de_eco(ff_limiar_dbz)
 
     for ls_nome_backend, lnp_previsao_dbz in fdct_previsoes.items():
         li_num_passos_previstos = lnp_previsao_dbz.shape[0]
@@ -337,9 +430,12 @@ def verifica_previsoes(fdct_previsoes: dict, fnp_ultima_entrada_dbz: np.ndarray,
 
         # o passo N está na posição N-1 do array
         ldct_resultado["backends"][ls_nome_backend] = calcula_metricas(
-            lnp_previsao_dbz[fi_passo - 1], fnp_observado_dbz)
+            lnp_previsao_dbz[fi_passo - 1], fnp_observado_dbz, lt_limiares, lf_limiar_eco)
 
-    ldct_resultado["persistencia"] = calcula_metricas(fnp_ultima_entrada_dbz, fnp_observado_dbz)
+    lnp_persistencia = aplica_limiar_na_persistencia(fnp_ultima_entrada_dbz, ff_limiar_dbz)
+
+    ldct_resultado["persistencia"] = calcula_metricas(lnp_persistencia, fnp_observado_dbz,
+                                                      lt_limiares, lf_limiar_eco)
 
     return ldct_resultado
 

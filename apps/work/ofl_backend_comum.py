@@ -12,20 +12,55 @@ aqui, para que as saídas sejam diretamente comparáveis:
   - a relação Z-R (dBZ <-> mm/h);
   - a área do mapa (caixa geográfica em graus) e os metadados da grade;
   - as validações da entrada (campo todo inválido, ausência de chuva);
-  - o limiar de chuva (abaixo dele o pixel não entra no fluxo nem na
-    extrapolação).
+  - os limiares: o de CHUVA (abaixo dele o pixel não é extrapolado) e o de
+    MOVIMENTO (abaixo dele o pixel não entra na estimativa do movimento;
+    normalmente mais baixo -- ver aplica_limiares);
+  - o passo NOMINAL: o movimento medido entre dois volumes é dividido pela
+    duração real do intervalo (em passos nominais, ft_intervalos_relativos)
+    e a previsão sai sempre em passos nominais (10 min).
 
 Cada backend só implementa o que o torna diferente: o cálculo do
 movimento e a extrapolação.
 
 contrato de um backend (ver oflMain.MDCT_MODULOS_BACKEND): o módulo expõe
 
-    gera_nowcast(fnp_refletividade_dbz, ft_radar, fi_num_passos, ff_limiar_dbz)
+    gera_nowcast(fnp_refletividade_dbz, ft_radar, fi_num_passos, ff_limiar_dbz,
+                 ft_intervalos_relativos=None, ff_limiar_movimento_dbz=None)
         -> ResultadoNowcast
+
+ff_limiar_movimento_dbz: limiar do campo sobre o qual o movimento é
+estimado; None = o próprio ff_limiar_dbz (o comportamento até 2026.nov).
+
+ft_intervalos_relativos: duração de cada intervalo entre entradas
+consecutivas, em passos nominais (ex.: (0.98, 1.0, 1.3) para 588, 600 e
+780 s com passo nominal de 600 s); None = todos 1.0 (série regular). Ver
+normaliza_intervalos_relativos.
 
 só calcula: devolve a previsão em dBZ e em mm/h -- ou None nas duas
 quando não há chuva para prever. Não grava nada; os frames PNG são
 desenhados pelo oflMain com o ofl_desenho (paleta única para todos).
+
+2026.nov  mlabru  limiar de MOVIMENTO separado do de chuva (aplica_limiares,
+                  CF_LIMIAR_MOVIMENTO_DBZ_PADRAO = 20 dBZ): com um limiar
+                  só (36), o movimento era estimado só sobre os núcleos
+                  convectivos -- pequenos, de vida curta e mudando de
+                  forma, o pior sinal para o optical flow. Agora o
+                  movimento usa o campo amplo (>= 20 dBZ) e só o que passa
+                  do limiar de chuva é extrapolado. Iguais = como antes.
+                  Sintético (núcleos de vida longa sobre eco fraco com
+                  textura, CSI36 em +60 min, 20 casos, movimento 36 -> 20):
+                  rainymotion 0,48 -> 0,72; pysteps 0,77 -> 0,79; opencv
+                  0,77 -> 0,69 (o Farnebäck devolve ~0 no eco fraco de pouca
+                  textura, e o preenchimento a partir dos núcleos deixa de
+                  agir porque esse eco já cobre a área) -- 0,74 com a
+                  máscara de confiança do opencv (monta_mascara_confiavel).
+
+2026.nov  mlabru  passo nominal (normaliza_intervalos_relativos): o
+                  espaçamento real dos volumes (aceito de 420 a 780 s) era
+                  ignorado -- o deslocamento de um intervalo de 13 min
+                  valia como "um passo", e o passo da previsão era o último
+                  intervalo arredondado. Agora cada backend divide o
+                  movimento pela duração real do(s) intervalo(s) que usa.
 
 2026.nov  mlabru  desenho dos frames movido para ofl_desenho: os backends
                   não recebem mais fi_passo_minutos/fs_prefixo_saida.
@@ -60,9 +95,20 @@ CF_ZR_B = 1.6
 # limiar -- comportamento anterior a 2026.nov.
 CF_LIMIAR_CHUVA_DBZ_PADRAO = 36.0
 
+# limiar de movimento padrão (dBZ) do oflMain (--limiar-movimento-dbz /
+# OFL_LIMIAR_MOVIMENTO_DBZ): o movimento é estimado sobre os pixels >= este
+# valor -- o campo de chuva amplo, com textura e mais estável que os núcleos.
+# Nunca acima do limiar de chuva (resolve_limiar_de_movimento). Nas chamadas
+# diretas de gera_nowcast o padrão é None = o próprio limiar de chuva.
+CF_LIMIAR_MOVIMENTO_DBZ_PADRAO = 20.0
+
 # quilômetros por grau de latitude (aproximação esférica). Um grau de
 # longitude vale isso vezes cos(latitude).
 CF_KM_POR_GRAU = 111.32
+
+# menor intervalo relativo aceito (sanidade: intervalo nulo/negativo
+# dividiria o movimento por zero)
+CF_INTERVALO_RELATIVO_MINIMO = 1e-3
 
 # < logging >----------------------------------------------------------------------------
 
@@ -99,6 +145,16 @@ class CaixaGeografica(typing.NamedTuple):
         limites no formato [x1, x2, y1, y2] esperado pelo matplotlib/Cartopy.
         """
         return [self.lng_min, self.lng_max, self.lat_min, self.lat_max]
+
+
+class CamposComLimiar(typing.NamedTuple):
+    """
+    a mesma sequência de entrada (dBZ) com os dois limiares aplicados
+    (NaN abaixo de cada um). Quando os limiares são iguais, os dois campos
+    são o MESMO array.
+    """
+    movimento_dbz: np.ndarray
+    chuva_dbz: np.ndarray
 
 
 class ResultadoNowcast(typing.NamedTuple):
@@ -188,6 +244,39 @@ def valida_refletividade(fnp_refletividade_dbz: np.ndarray) -> None:
         raise ValueError("Todos os valores do campo de refletividade são não finitos.")
 
 # -------------------------------------------------------------------------------------
+def normaliza_intervalos_relativos(ft_intervalos_relativos: typing.Optional[typing.Sequence],
+                                   fi_num_frames: int) -> tuple:
+    """
+    confere (ou cria) a duração de cada intervalo entre frames consecutivos,
+    em passos nominais. O movimento estimado entre dois frames é dividido
+    por ela, para virar "pixels por passo nominal".
+
+    :param ft_intervalos_relativos: um valor por intervalo (fi_num_frames - 1
+                                    valores), ou None = série regular
+    :param fi_num_frames: número de frames da sequência
+
+    :returns: tupla de floats com fi_num_frames - 1 valores
+
+    :raises ValueError: se o número de valores não bater ou algum for <= 0
+    """
+    li_num_intervalos = max(0, fi_num_frames - 1)
+
+    if ft_intervalos_relativos is None:
+        return (1.0,) * li_num_intervalos
+
+    lt_intervalos = tuple(float(lf_valor) for lf_valor in ft_intervalos_relativos)
+
+    if len(lt_intervalos) != li_num_intervalos:
+        raise ValueError(f"{len(lt_intervalos)} intervalo(s) para {fi_num_frames} frame(s); "
+                         f"esperados {li_num_intervalos}")
+
+    for lf_intervalo in lt_intervalos:
+        if lf_intervalo < CF_INTERVALO_RELATIVO_MINIMO:
+            raise ValueError(f"intervalo relativo inválido: {lf_intervalo}")
+
+    return lt_intervalos
+
+# -------------------------------------------------------------------------------------
 def aplica_limiar_de_chuva(fnp_refletividade_dbz: np.ndarray, ff_limiar_dbz: float) -> np.ndarray:
     """
     marca como "sem chuva" (NaN) todo pixel abaixo do limiar.
@@ -206,6 +295,15 @@ def aplica_limiar_de_chuva(fnp_refletividade_dbz: np.ndarray, ff_limiar_dbz: flo
     :returns: cópia (mesmo dtype se já for float; senão float64) com NaN
               abaixo do limiar
     """
+    M_LOG.info(f"[+] limiar de chuva: {ff_limiar_dbz:g} dBZ.")
+
+    return _marca_abaixo_do_limiar(fnp_refletividade_dbz, ff_limiar_dbz)
+
+# -------------------------------------------------------------------------------------
+def _marca_abaixo_do_limiar(fnp_refletividade_dbz: np.ndarray, ff_limiar_dbz: float) -> np.ndarray:
+    """
+    cópia com NaN em todo pixel abaixo de ff_limiar_dbz (sem log).
+    """
     # mantém o float32 dos CAPPIs: com o limiar desligado (<= -32 dBZ) as
     # contas seguintes ficam idênticas às de antes do limiar
     ldt_tipo = np.result_type(np.asarray(fnp_refletividade_dbz).dtype, np.float32)
@@ -215,9 +313,60 @@ def aplica_limiar_de_chuva(fnp_refletividade_dbz: np.ndarray, ff_limiar_dbz: flo
     with np.errstate(invalid="ignore"):
         lnp_dbz[lnp_dbz < ff_limiar_dbz] = np.nan
 
-    M_LOG.info(f"[+] limiar de chuva: {ff_limiar_dbz:g} dBZ.")
-
     return lnp_dbz
+
+# -------------------------------------------------------------------------------------
+def resolve_limiar_de_movimento(ff_limiar_movimento_dbz: typing.Optional[float],
+                                ff_limiar_dbz: float) -> float:
+    """
+    limiar efetivo do campo de movimento.
+
+    :param ff_limiar_movimento_dbz: pedido (None = o limiar de chuva)
+    :param ff_limiar_dbz: limiar de chuva
+
+    :returns: o limiar de movimento; acima do de chuva não faz sentido (o
+              movimento veria menos eco do que é extrapolado) e vira o de
+              chuva, com aviso
+    """
+    if ff_limiar_movimento_dbz is None:
+        return float(ff_limiar_dbz)
+
+    if ff_limiar_movimento_dbz > ff_limiar_dbz:
+        M_LOG.warning(f"[!] limiar de movimento {ff_limiar_movimento_dbz:g} dBZ acima do de "
+                      f"chuva ({ff_limiar_dbz:g} dBZ); usando {ff_limiar_dbz:g}.")
+        return float(ff_limiar_dbz)
+
+    return float(ff_limiar_movimento_dbz)
+
+# -------------------------------------------------------------------------------------
+def aplica_limiares(fnp_refletividade_dbz: np.ndarray, ff_limiar_dbz: float,
+                    ff_limiar_movimento_dbz: typing.Optional[float]=None) -> CamposComLimiar:
+    """
+    os dois campos de entrada de um backend: o de MOVIMENTO (pixels >= o
+    limiar de movimento, sobre o qual o optical flow é calculado) e o de
+    CHUVA (pixels >= o limiar de chuva, o único extrapolado).
+
+    chame DEPOIS de valida_refletividade (como aplica_limiar_de_chuva).
+
+    :param fnp_refletividade_dbz: refletividade em dBZ (qualquer shape)
+    :param ff_limiar_dbz: limiar de chuva
+    :param ff_limiar_movimento_dbz: limiar de movimento (None = o de chuva)
+
+    :returns: CamposComLimiar (o mesmo array nos dois, se os limiares forem
+              iguais -- idêntico ao comportamento de um limiar só)
+    """
+    lnp_chuva_dbz = aplica_limiar_de_chuva(fnp_refletividade_dbz, ff_limiar_dbz)
+
+    lf_limiar_movimento = resolve_limiar_de_movimento(ff_limiar_movimento_dbz, ff_limiar_dbz)
+
+    if lf_limiar_movimento == ff_limiar_dbz:
+        return CamposComLimiar(lnp_chuva_dbz, lnp_chuva_dbz)
+
+    M_LOG.info(f"[+] limiar de movimento: {lf_limiar_movimento:g} dBZ.")
+
+    lnp_movimento_dbz = _marca_abaixo_do_limiar(fnp_refletividade_dbz, lf_limiar_movimento)
+
+    return CamposComLimiar(lnp_movimento_dbz, lnp_chuva_dbz)
 
 # -------------------------------------------------------------------------------------
 def substitui_invalidos_por_zero(fnp_chuva_mm_h: np.ndarray) -> np.ndarray:

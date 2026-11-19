@@ -137,4 +137,50 @@ def test_metadados_descrevem_a_grade(ft_radar):
     assert (obc.CF_ZR_A, obc.CF_ZR_B) == (ldct["zr_a"], ldct["zr_b"])
     assert np.isclose(ldct["xpixelsize"] * 30, ldct["x2"] - ldct["x1"])
 
+# < normaliza_intervalos_relativos >----------------------------------------------------
+
+def test_intervalos_none_e_serie_regular():
+    assert (1.0, 1.0, 1.0) == obc.normaliza_intervalos_relativos(None, 4)
+    assert () == obc.normaliza_intervalos_relativos(None, 1)
+
+# -------------------------------------------------------------------------------------
+def test_intervalos_dados_viram_tupla_de_float():
+    assert (0.98, 1.3) == obc.normaliza_intervalos_relativos([0.98, 1.3], 3)
+
+# -------------------------------------------------------------------------------------
+@pytest.mark.parametrize("ft_intervalos, fs_erro", [((1.0,), "esperados 3"),
+                                                    ((1.0, 0.0, 1.0), "inválido"),
+                                                    ((1.0, -1.0, 1.0), "inválido")])
+def test_intervalos_invalidos_levantam_valueerror(ft_intervalos, fs_erro):
+    with pytest.raises(ValueError, match=fs_erro):
+        obc.normaliza_intervalos_relativos(ft_intervalos, 4)
+
+# < limiar de movimento >---------------------------------------------------------------
+
+def test_resolve_limiar_de_movimento(caplog):
+    assert 36.0 == obc.resolve_limiar_de_movimento(None, 36.0)
+    assert 20.0 == obc.resolve_limiar_de_movimento(20.0, 36.0)
+    # acima do de chuva: vira o de chuva, com aviso
+    assert 36.0 == obc.resolve_limiar_de_movimento(40.0, 36.0)
+    assert "acima do de chuva" in caplog.text
+
+# -------------------------------------------------------------------------------------
+def test_aplica_limiares_iguais_devolve_o_mesmo_array():
+    lnp = np.array([[10.0, 25.0, 40.0]], dtype=np.float32)
+
+    lt = obc.aplica_limiares(lnp, 36.0, None)
+
+    assert lt.movimento_dbz is lt.chuva_dbz
+    assert np.array_equal(obc.aplica_limiar_de_chuva(lnp, 36.0), lt.chuva_dbz, equal_nan=True)
+
+# -------------------------------------------------------------------------------------
+def test_aplica_limiares_separa_movimento_e_chuva():
+    lnp = np.array([[10.0, 25.0, 40.0]], dtype=np.float32)
+
+    lt = obc.aplica_limiares(lnp, 36.0, 20.0)
+
+    assert np.array_equal([[np.nan, 25.0, 40.0]], lt.movimento_dbz, equal_nan=True)
+    assert np.array_equal([[np.nan, np.nan, 40.0]], lt.chuva_dbz, equal_nan=True)
+    assert np.float32 == lt.movimento_dbz.dtype
+
 # < the end >----------------------------------------------------------------------------

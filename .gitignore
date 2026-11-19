@@ -7,7 +7,6 @@ logs/
 .old/
 __pycache__/
 .pytest_cache/
-tst_env/
 .venv/
 
 .env
@@ -16,24 +15,20 @@ tst_env/
 *.bak
 *.err
 *.log
-*.mvol
 *.npy
 
-# bancos SQLite (o catalog.db compartilhado mora em 27.nowcast/04.dvl/data/dbase)
+# bancos SQLite (o catalog.db compartilhado mora na raiz da instalação,
+# CLS_DBASE_FILE no cls.env)
 *.db
 *.db-shm
 *.db-wal
 
-# intermediários por execução (VOL_TEMP; ex: PNGs do volViewer em data/temp/viewer)
+# dados de execução quando OFL_PATH aponta para o repositório (saídas,
+# estado, locks, cache do mapa, temporários): não são código
+data/cache/
+data/output/
+data/state/
 data/temp/
-
-# dados de execução do pipeline (saídas, estado, trava, sequência do ffmpeg):
-# não são código.
-data/cache/*
-data/cappi/*
-data/dbase/*
-data/output/*
-data/state/*
 
 # links locais para os dados da raiz da instalação (CLS_ROOT); os scripts
 # não dependem deles (banco/CAPPIs vêm do cls.env)

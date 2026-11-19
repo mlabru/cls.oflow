@@ -14,11 +14,20 @@ mesmo contrato dos backends (ofl_backend_comum: gera_nowcast) e mesmo
 limiar de chuva -- o painel mostra o mesmo conjunto de pixels que os
 backends recebem. NÃO é um backend: o oflMain o roda só para o desenho
 (fora da verificação, do histórico e do código de saída). A persistência
-da verificação (verify.json) continua sendo o CAPPI bruto.
+da verificação (verify.json) usa o mesmo limiar (ofl_verify).
+
+ft_intervalos_relativos (passo nominal) e ff_limiar_movimento_dbz são
+aceitos pelo contrato e ignorados: a persistência não tem movimento.
+
+2026.nov  mlabru  aceita ft_intervalos_relativos e ff_limiar_movimento_dbz
+                  (contrato dos backends).
 
 2026.nov  mlabru  initial version (Linux/Python)
 """
 # < imports >----------------------------------------------------------------------------
+
+# python library
+import typing
 
 # numPy
 import numpy as np
@@ -29,7 +38,9 @@ import work.ofl_backend_comum as obc
 # -------------------------------------------------------------------------------------
 def gera_nowcast(fnp_refletividade_dbz: np.ndarray, ft_radar: obc.GeometriaRadar,
                  fi_num_passos: int=6,
-                 ff_limiar_dbz: float=obc.CF_LIMIAR_CHUVA_DBZ_PADRAO) -> obc.ResultadoNowcast:
+                 ff_limiar_dbz: float=obc.CF_LIMIAR_CHUVA_DBZ_PADRAO,
+                 ft_intervalos_relativos: typing.Optional[tuple]=None,
+                 ff_limiar_movimento_dbz: typing.Optional[float]=None) -> obc.ResultadoNowcast:
     """
     persistência: o último frame, com o limiar de chuva, em todos os passos.
 
@@ -38,6 +49,8 @@ def gera_nowcast(fnp_refletividade_dbz: np.ndarray, ft_radar: obc.GeometriaRadar
     :param ft_radar: posição do radar e raio do mapa
     :param fi_num_passos: número de passos
     :param ff_limiar_dbz: abaixo deste valor o pixel é "sem chuva"
+    :param ft_intervalos_relativos: ignorado (sem movimento)
+    :param ff_limiar_movimento_dbz: ignorado (sem movimento)
 
     :returns: ResultadoNowcast (None nas duas previsões se não há chuva)
 

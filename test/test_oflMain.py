@@ -413,7 +413,12 @@ def test_main_layout_nwc_passo_raio_e_verify(tmp_path, monkeypatch, desenhos):
     assert np.isnan(lnp_refl[:, 0, :]).all()
     assert (-32.0 == lnp_refl[:, 1, 0]).all()
     # o backend só calcula: não recebe passo nem prefixo
-    assert {"fi_num_passos", "ff_limiar_dbz"} == set(ldct_k)
+    assert {"fi_num_passos", "ff_limiar_dbz", "ft_intervalos_relativos",
+            "ff_limiar_movimento_dbz"} == set(ldct_k)
+    # limiar de movimento padrão (20 dBZ), abaixo do de chuva (36)
+    assert 20.0 == ldct_k["ff_limiar_movimento_dbz"]
+    # série regular (600 s): todos os intervalos valem 1 passo nominal
+    assert (1.0, 1.0, 1.0) == ldct_k["ft_intervalos_relativos"]
     # passo de tempo vem da sequência (600 s -> 10 min), não mais 5 fixo, e
     # vai para o desenho dos frames
     # (o painel de persistência é desenhado com o mesmo passo)
@@ -425,6 +430,9 @@ def test_main_layout_nwc_passo_raio_e_verify(tmp_path, monkeypatch, desenhos):
     assert 1 == ldct_v["lead"]
     assert "nwc400v2" == ldct_v["preset"]
     assert 1.0 == ldct_v["backends"]["opencv"]["limiares"]["36"]["csi"]
+    # limiar de chuva 36: 20 e 30 dBZ não são verificáveis
+    assert ["36"] == list(ldct_v["backends"]["opencv"]["limiares"])
+    assert ["36"] == list(ldct_v["persistencia"]["limiares"])
     # o painel de persistência não é verificado como backend
     assert ["opencv"] == list(ldct_v["backends"])
 
@@ -796,7 +804,7 @@ def test_main_limiar_dbz_chega_ao_backend(tmp_path, monkeypatch):
     llst_limiares = []
 
     def _apply(f_refl, ft_radar, **k):
-        llst_limiares.append(k["ff_limiar_dbz"])
+        llst_limiares.append((k["ff_limiar_dbz"], k["ff_limiar_movimento_dbz"]))
         return obc.ResultadoNowcast(None, None, {})
 
     lmod_fake = type(sys)("ofl_opencv_fake_limiar")
@@ -810,6 +818,59 @@ def test_main_limiar_dbz_chega_ao_backend(tmp_path, monkeypatch):
                                           "--operacional", "--limiar-dbz", "25"))
 
     assert no.CI_SAIDA_OK == no.main()
-    assert [25.0] == llst_limiares
+    # limiar de movimento padrão (20) abaixo do de chuva (25)
+    assert [(25.0, 20.0)] == llst_limiares
+
+    # limiar de movimento acima do de chuva: vira o de chuva
+    llst_limiares.clear()
+    monkeypatch.setattr(sys, "argv",
+                        _argv_operacional(lpth_db, lpth_cappi, tmp_path / "saida2",
+                                          "--operacional", "--limiar-dbz", "25",
+                                          "--limiar-movimento-dbz", "30"))
+
+    assert no.CI_SAIDA_OK == no.main()
+    assert [(25.0, 25.0)] == llst_limiares
+
+    ldct_r = __import__("json").loads((tmp_path / "saida2" / "referencia.json").read_text())
+    assert 25.0 == ldct_r["limiar_movimento_dbz"]
+
+# < passo nominal >----------------------------------------------------------------------
+
+def test_calcula_intervalos_relativos():
+    assert (1.0, 1.3, 0.7) == no.calcula_intervalos_relativos([0, 600, 1380, 1800])
+    assert () == no.calcula_intervalos_relativos([100])
+
+# -------------------------------------------------------------------------------------
+def test_main_serie_irregular_passo_nominal_e_intervalos(tmp_path, monkeypatch, desenhos):
+    # intervalos de 600, 780 e 420 s (dentro da tolerância): o passo da
+    # previsão continua 10 min (antes: o último intervalo arredondado, 7)
+    llst_ts = [CI_T0_OPER, CI_T0_OPER + 600, CI_T0_OPER + 1380, CI_T0_OPER + 1800]
+    lpth_db = _make_catalog_operacional(tmp_path, llst_ts)
+    lpth_cappi = _make_cappi_nwc(tmp_path, "nwc400v2", "STI", 400, llst_ts)
+
+    llst_intervalos = []
+
+    def _apply(f_refl, ft_radar, **k):
+        llst_intervalos.append(k["ft_intervalos_relativos"])
+        return obc.ResultadoNowcast(np.full((k["fi_num_passos"],) + f_refl.shape[1:], 40.0),
+                                    None, {})
+
+    lmod_fake = type(sys)("ofl_opencv_fake_intervalos")
+    lmod_fake.gera_nowcast = _apply
+    _injeta_backend(monkeypatch, "opencv", lmod_fake)
+    monkeypatch.setattr(no, "MLST_BACKENDS_DISPONIVEIS", ["opencv"])
+    monkeypatch.setattr(no.mp, "Pool", _PoolSerial)
+
+    lpth_saida = tmp_path / "saida"
+    monkeypatch.setattr(sys, "argv",
+                        _argv_operacional(lpth_db, lpth_cappi, lpth_saida, "--operacional"))
+
+    assert no.CI_SAIDA_OK == no.main()
+
+    assert [(1.0, 1.3, 0.7)] == llst_intervalos
+    assert [("opencv", 10), ("persistencia", 10)] == sorted(lt[:2] for lt in desenhos)
+
+    ldct_r = __import__("json").loads((lpth_saida / "referencia.json").read_text())
+    assert 10 == ldct_r["timestep_min"]
 
 # < the end >----------------------------------------------------------------------------

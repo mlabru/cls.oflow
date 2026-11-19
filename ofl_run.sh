@@ -6,16 +6,32 @@
 # ofl_run.sh
 # uma passada do nowcast: para cada par radar/alcance do catálogo, gera o
 # optical flow e os GIFs se houver volume observado novo (ver processa_par em
-# ofl_common.sh), e termina. A repetição fica por conta do cron (ofl_cron.sh).
+# ofl_common.sh), e termina. A repetição fica por conta do cron, que o chama
+# direto (como o vol_sync.sh do 21.mvol):
+#   */5 * * * * bash <OFL_ROOT>/ofl_run.sh
+# o ambiente mínimo do cron basta: USER/HOME têm reserva no ofl_cfg.sh, o
+# PATH padrão (/usr/bin:/bin) acha sqlite3/flock/timeout, o python3 vem do
+# virtualenv (ativa_virtualenv) e as configurações desta máquina (OFL_*,
+# CLS_*) vêm do cls.env.
 #
 # só uma execução por vez: se a anterior ainda estiver rodando (lock de
 # instância OFL_INSTANCE_LOCK), esta sai em silêncio com código 0.
 #
-# códigos de saída: 0 = ok (inclusive "nada a fazer"); 1 = catálogo
-# inacessível/inválido ou falha ao consultá-lo.
+# códigos de saída: 0 = ok (inclusive "nada a fazer" e série inválida);
+# 1 = catálogo inacessível/inválido, falha ao consultá-lo, ou algum par
+# falhou (oflMain.py com erro/timeout) -- os demais pares são processados
+# do mesmo jeito. Só a execução com código 0 grava o heartbeat
+# OFL_RUN_OK_FILE (cls_heartbeat), que o ofl_check.sh confere.
 #
 # ATENÇÃO: chamado pelo ambiente de teste (cls.test/
 # tst_cycle.sh) por este nome e sem argumentos. Não renomear.
+#
+# 2026.nov  mlabru  alvo direto do cron: saem o ofl_cron.sh e o ofl_env.sh
+#                   (configuração local no cls.env, seção 25.oflow)
+#
+# 2026.nov  mlabru  robustez, como no 21.mvol: falha de um par -> código 1 (era
+#                   [error] no log e código 0); heartbeat OFL_RUN_OK_FILE no
+#                   fim de toda execução bem sucedida (ofl_check.sh)
 #
 # 2026.nov  mlabru  pares lidos de cappi_products (modo operacional, ver
 #                   ofl_common.sh)
@@ -32,7 +48,8 @@
 #
 # 2026.ago  mlabru  initial version (Bash/Linux)
 
-# depends on: ofl_common.sh, python3, sqlite3, flock, timeout
+# depends on: ofl_common.sh (cls_common.sh: cls_heartbeat), python3, sqlite3,
+#             flock, timeout
 
 set -euo pipefail
 
@@ -42,12 +59,19 @@ CS_DIRETORIO_RUN="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=ofl_common.sh
 source "${CS_DIRETORIO_RUN}/ofl_common.sh"
 
+# resultado de processa_todos_os_pares
+readonly CI_VARREDURA_OK=0
+readonly CI_VARREDURA_SEM_CATALOGO=1
+readonly CI_VARREDURA_PAR_FALHOU=2
+
 # -------------------------------------------------------------------------------------
 # processa todos os pares do catálogo, no máximo OFL_MAX_PARES_EM_PARALELO
 # ao mesmo tempo (cada processa_par roda em background). É seguro rodar
 # vários juntos: cada par tem o próprio lock.
 #
-# retorna 1 se a consulta ao catálogo falhar
+# retorna CI_VARREDURA_OK, CI_VARREDURA_SEM_CATALOGO (a consulta ao catálogo
+# falhou) ou CI_VARREDURA_PAR_FALHOU (ao menos um par falhou; os outros
+# foram processados assim mesmo)
 #
 processa_todos_os_pares()
 {
@@ -61,10 +85,11 @@ processa_todos_os_pares()
         # logger
         log "[error]: falha ao consultar o catálogo ${OFL_CATALOG_DB} (ver ${OFL_LOG_ERR})."
         # quit
-        return 1
+        return "${CI_VARREDURA_SEM_CATALOGO}"
     fi
 
     local li_num_pares=0
+    local li_num_falhas=0
     local li_em_execucao=0
     local ls_radar li_alcance
 
@@ -81,13 +106,17 @@ processa_todos_os_pares()
 
         # limite atingido: espera algum terminar antes de disparar o próximo
         if (( li_em_execucao >= OFL_MAX_PARES_EM_PARALELO )); then
-            wait -n
+            wait -n || li_num_falhas=$(( li_num_falhas + 1 ))
             li_em_execucao=$(( li_em_execucao - 1 ))
         fi
     done <<< "${ls_pares}"
 
-    # espera os que ainda estão rodando
-    wait
+    # espera os que ainda estão rodando, um a um (um "wait" sem argumentos
+    # sempre devolve 0 e perderia as falhas)
+    while (( li_em_execucao > 0 )); do
+        wait -n || li_num_falhas=$(( li_num_falhas + 1 ))
+        li_em_execucao=$(( li_em_execucao - 1 ))
+    done
 
     if (( 0 == li_num_pares )); then
         # logger
@@ -96,6 +125,15 @@ processa_todos_os_pares()
 
     # logger
     log "[info]: varredura concluída (${li_num_pares} pares)."
+
+    if (( li_num_falhas > 0 )); then
+        # logger
+        log "[error]: ${li_num_falhas} de ${li_num_pares} pares falharam (ver ${OFL_LOG_ERR})."
+        # quit
+        return "${CI_VARREDURA_PAR_FALHOU}"
+    fi
+
+    return "${CI_VARREDURA_OK}"
 
 } # processa_todos_os_pares
 
@@ -116,7 +154,10 @@ adquire_lock_de_instancia()
 } # adquire_lock_de_instancia
 
 # -------------------------------------------------------------------------------------
-# drive app
+# fluxo principal:
+#   1. árvore de dados, lock de instância, catálogo e virtualenv;
+#   2. varredura dos pares (processa_todos_os_pares);
+#   3. heartbeat de sucesso (OFL_RUN_OK_FILE), só se nenhum par falhou.
 #
 main()
 {
@@ -144,11 +185,18 @@ main()
     # o ambiente
     ativa_virtualenv
 
-    # varredura dos pares
-    if ! processa_todos_os_pares; then
+    # varredura dos pares (um par que falhou não interrompe os outros)
+    local li_varredura=0
+    processa_todos_os_pares || li_varredura=$?
+
+    if (( CI_VARREDURA_OK != li_varredura )); then
+        # sem heartbeat: o ofl_check.sh alerta se as falhas persistirem
         # quit
         exit 1
     fi
+
+    # heartbeat de sucesso (conferido pelo ofl_check.sh)
+    cls_heartbeat "${OFL_RUN_OK_FILE}"
 
     # logger
     log "[info]: execução concluída."

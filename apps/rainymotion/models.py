@@ -741,6 +741,14 @@ class Dense:
         # [25.oflow] preset do DIS (None = padrão do OpenCV, como no upstream)
         self.dis_preset = None
 
+        # [25.oflow] fator aplicado ao fluxo antes da advecção (1.0 = upstream);
+        # converte "pixels por intervalo" em "pixels por passo nominal"
+        self.escala_fluxo = 1.0
+
+        # [25.oflow] campo levado pelo fluxo (None = input_data[-1], upstream);
+        # permite estimar o fluxo sobre um campo e advectar outro
+        self.campo_advectado = None
+
     def run(self):
         """
         Run nowcasting calculations.
@@ -759,6 +767,10 @@ class Dense:
                            direction=self.direction,
                            dis_preset=self.dis_preset)
 
+        # [25.oflow] escala do fluxo (1.0 = upstream, sem alteração)
+        if 1.0 != self.escala_fluxo:
+            of = of * self.escala_fluxo
+
         # advect pixels accordingly
         if self.advection == "constant-vector":
             coord_source, coord_targets = _advection_constant_vector(of, lead_steps=self.lead_steps)
@@ -768,9 +780,14 @@ class Dense:
         # nowcasts placeholder
         nowcasts = []
 
+        # [25.oflow] campo advectado (None = o último frame de entrada)
+        campo_advectado = self.input_data[-1]
+        if self.campo_advectado is not None:
+            campo_advectado = self.campo_advectado
+
         # interpolation
         for lead_step in range(self.lead_steps):
-            nowcasts.append(_interpolator(self.input_data[-1], coord_source,
+            nowcasts.append(_interpolator(campo_advectado, coord_source,
                                           coord_targets[lead_step],
                                           method=self.interpolation))
 
