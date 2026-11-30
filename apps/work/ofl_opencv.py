@@ -19,7 +19,7 @@ backend de nowcast que usa só o OpenCV (sem biblioteca de nowcasting):
      passo previsto).
 
 serve de referência simples para comparar com pysteps e rainymotion. O
-contrato (gera_nowcast) e as peças comuns estão em ofl_backend_comum.
+contrato (gera_nowcast) e as peças comuns estão em nwc_backend_comum.
 
 2026.nov  mlabru  máscara de confiança do fluxo (monta_mascara_confiavel,
                   calcula_textura): o fluxo de Farnebäck só vale onde há eco
@@ -91,8 +91,9 @@ import numpy as np
 # openCV
 import cv2
 
-# peças comuns aos três backends
-import work.ofl_backend_comum as obc
+# peças comuns aos três backends (pacote cls_common, repo cls.common, via CLS_PYLIB)
+import cls_common.nowcast.nwc_backend_comum as obc
+
 
 # < constants >--------------------------------------------------------------------------
 

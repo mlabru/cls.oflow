@@ -11,7 +11,7 @@ pelo próprio modelo.
 
 o rainymotion não é instalável via pip/conda e está copiado em
 apps/rainymotion/ (ver as marcas [25.oflow] lá). O contrato (gera_nowcast)
-e as peças comuns estão em ofl_backend_comum.
+e as peças comuns estão em nwc_backend_comum.
 
 2026.nov  mlabru  limiar de movimento (ff_limiar_movimento_dbz, ver
                   obc.aplica_limiares): o movimento é estimado sobre o campo
@@ -53,8 +53,9 @@ import cv2
 # rainymotion
 from rainymotion.models import Dense
 
-# peças comuns aos três backends
-import work.ofl_backend_comum as obc
+# peças comuns aos três backends (pacote cls_common, repo cls.common, via CLS_PYLIB)
+import cls_common.nowcast.nwc_backend_comum as obc
+
 
 # < constants >--------------------------------------------------------------------------
 

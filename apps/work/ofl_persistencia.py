@@ -10,11 +10,11 @@ volume observado, parado, repetido em todos os passos. É o que um
 optical flow precisa superar; no mosaico, mostra onde o eco está agora ao
 lado de para onde cada backend o leva.
 
-mesmo contrato dos backends (ofl_backend_comum: gera_nowcast) e mesmo
+mesmo contrato dos backends (nwc_backend_comum: gera_nowcast) e mesmo
 limiar de chuva -- o painel mostra o mesmo conjunto de pixels que os
 backends recebem. NÃO é um backend: o oflMain o roda só para o desenho
 (fora da verificação, do histórico e do código de saída). A persistência
-da verificação (verify.json) usa o mesmo limiar (ofl_verify).
+da verificação (verify.json) usa o mesmo limiar (nwc_verify).
 
 ft_intervalos_relativos (passo nominal) e ff_limiar_movimento_dbz são
 aceitos pelo contrato e ignorados: a persistência não tem movimento.
@@ -32,8 +32,8 @@ import typing
 # numPy
 import numpy as np
 
-# peças comuns aos backends
-import work.ofl_backend_comum as obc
+# peças comuns aos backends (pacote cls_common, repo cls.common, via CLS_PYLIB)
+import cls_common.nowcast.nwc_backend_comum as obc
 
 # -------------------------------------------------------------------------------------
 def gera_nowcast(fnp_refletividade_dbz: np.ndarray, ft_radar: obc.GeometriaRadar,
