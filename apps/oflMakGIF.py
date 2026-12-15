@@ -25,8 +25,17 @@ arquivo temporário oculto no mesmo diretório, depois renomeado por cima do
 destino. Quem lê os GIFs (o dashboard 19.dash) nunca pega um arquivo pela
 metade.
 
-$ python oflMakGIF.py -i ./saida -s ./out -f nowcast.gif
+idade mínima dos frames (--idade-minima): um PNG mais novo que isso é
+tratado como ainda em gravação e ignorado. O padrão (3 s) protege quem roda
+o script enquanto o oflMain.py ainda grava; o ofl_run.sh chama com 0, porque
+só chega aqui depois de o oflMain.py terminar.
 
+$ python oflMakGIF.py -i ./saida -s ./out -f nowcast.gif [-a 0]
+
+2026.dez  mlabru  --idade-minima (padrão CI_IDADE_MINIMA_FRAME_SEGUNDOS): com
+                  os 3 s fixos, os frames recém-gravados (pares de 250 km,
+                  último backend) eram descartados e o par ficava com o
+                  aviso de "sem previsão"
 2026.nov  mlabru  imports cls_common.* (pacote do repo cls.common, via
                   CLS_PYLIB; antes symlinks de diretório)
 2026.nov  mlabru  painel de persistência (<saida>/persistencia/): entra só no
@@ -114,7 +123,8 @@ M_LOG.setLevel(logging.INFO)
 
 # -------------------------------------------------------------------------------------
 def gera_gif_do_diretorio(fpth_diretorio_frames: pathlib.Path,
-                          fpth_gif_saida: pathlib.Path) -> None:
+                          fpth_gif_saida: pathlib.Path,
+                          ff_idade_minima: float = CI_IDADE_MINIMA_FRAME_SEGUNDOS) -> None:
     """
     gera (ou regenera) um GIF com os PNGs de um diretório.
 
@@ -123,9 +133,9 @@ def gera_gif_do_diretorio(fpth_diretorio_frames: pathlib.Path,
 
     :param fpth_diretorio_frames: diretório com os <prefixo>_NN.png
     :param fpth_gif_saida: GIF a gravar
+    :param ff_idade_minima: idade mínima (s) de um PNG para ser usado
     """
-    llst_frames = utg.arquivos_estaveis(fpth_diretorio_frames, "png",
-                                        CI_IDADE_MINIMA_FRAME_SEGUNDOS)
+    llst_frames = utg.arquivos_estaveis(fpth_diretorio_frames, "png", ff_idade_minima)
 
     if len(llst_frames) < CI_MINIMO_FRAMES:
         return
@@ -204,20 +214,23 @@ def nome_do_gif_do_backend(fs_nome_gif: str, fs_nome_backend: str) -> str:
     return f"{lpth_nome.stem}_{fs_nome_backend}{lpth_nome.suffix}"
 
 # -------------------------------------------------------------------------------------
-def gera_gif_unico(fpth_base: pathlib.Path, fpth_saida: pathlib.Path, fs_nome_gif: str) -> None:
+def gera_gif_unico(fpth_base: pathlib.Path, fpth_saida: pathlib.Path, fs_nome_gif: str,
+                   ff_idade_minima: float = CI_IDADE_MINIMA_FRAME_SEGUNDOS) -> None:
     """
     modo plano (uso antigo): um único GIF com os PNGs de fpth_base. Erros
     são logados, nunca propagados.
     """
     try:
-        gera_gif_do_diretorio(fpth_base, fpth_saida / fs_nome_gif)
+        gera_gif_do_diretorio(fpth_base, fpth_saida / fs_nome_gif,
+                              ff_idade_minima=ff_idade_minima)
 
     except Exception as le_erro:
         M_LOG.error(f"{le_erro}")
 
 # -------------------------------------------------------------------------------------
 def gera_gifs_por_backend(flst_diretorios_backend: list, fpth_saida: pathlib.Path,
-                          fs_nome_gif: str) -> None:
+                          fs_nome_gif: str,
+                          ff_idade_minima: float = CI_IDADE_MINIMA_FRAME_SEGUNDOS) -> None:
     """
     modo por backend: um GIF por subdiretório. Erro num backend é logado e
     não impede os demais.
@@ -232,7 +245,7 @@ def gera_gifs_por_backend(flst_diretorios_backend: list, fpth_saida: pathlib.Pat
         lpth_gif = fpth_saida / nome_do_gif_do_backend(fs_nome_gif, ls_nome_backend)
 
         try:
-            gera_gif_do_diretorio(lpth_diretorio, lpth_gif)
+            gera_gif_do_diretorio(lpth_diretorio, lpth_gif, ff_idade_minima=ff_idade_minima)
 
         except Exception as le_erro:
             M_LOG.error(f"[{ls_nome_backend}] {le_erro}")
@@ -272,18 +285,19 @@ def numero_do_passo(fs_arquivo_png: str) -> typing.Optional[int]:
     return int(lmatch.group(1))
 
 # -------------------------------------------------------------------------------------
-def frames_por_passo(fpth_diretorio: pathlib.Path) -> dict:
+def frames_por_passo(fpth_diretorio: pathlib.Path,
+                     ff_idade_minima: float = CI_IDADE_MINIMA_FRAME_SEGUNDOS) -> dict:
     """
     PNGs prontos de um backend, indexados pelo número do passo.
 
     :param fpth_diretorio: subdiretório do backend
+    :param ff_idade_minima: idade mínima (s) de um PNG para ser usado
 
     :returns: {passo: caminho do PNG}
     """
     ldct_frames = {}
 
-    for ls_arquivo in utg.arquivos_estaveis(fpth_diretorio, "png",
-                                            CI_IDADE_MINIMA_FRAME_SEGUNDOS):
+    for ls_arquivo in utg.arquivos_estaveis(fpth_diretorio, "png", ff_idade_minima):
         li_passo = numero_do_passo(ls_arquivo)
 
         if li_passo is not None:
@@ -393,7 +407,8 @@ def monta_frame_montado(flst_paineis: list, fs_carimbo: str,
 
 # -------------------------------------------------------------------------------------
 def gera_gif_montado(fpth_base: pathlib.Path, flst_diretorios_backend: list,
-                     fpth_gif_saida: pathlib.Path) -> None:
+                     fpth_gif_saida: pathlib.Path,
+                     ff_idade_minima: float = CI_IDADE_MINIMA_FRAME_SEGUNDOS) -> None:
     """
     gera (ou regenera) o GIF montado: um frame por passo, com o frame de
     cada backend lado a lado e o horário de referência/passo carimbado.
@@ -404,6 +419,7 @@ def gera_gif_montado(fpth_base: pathlib.Path, flst_diretorios_backend: list,
     :param fpth_base: diretório de saída do oflMain.py
     :param flst_diretorios_backend: subdiretórios de backend com PNG
     :param fpth_gif_saida: GIF a gravar
+    :param ff_idade_minima: idade mínima (s) de um PNG para ser usado
     """
     ldct_referencia = le_referencia(fpth_base)
     llst_backends = ordena_backends(flst_diretorios_backend, ldct_referencia)
@@ -411,7 +427,8 @@ def gera_gif_montado(fpth_base: pathlib.Path, flst_diretorios_backend: list,
     # {backend: {passo: png}}; backend sem subdiretório fica sem frames
     ldct_frames = {}
     for ls_nome_backend in llst_backends:
-        ldct_frames[ls_nome_backend] = frames_por_passo(fpth_base / ls_nome_backend)
+        ldct_frames[ls_nome_backend] = frames_por_passo(fpth_base / ls_nome_backend,
+                                                       ff_idade_minima)
 
     llst_todos_os_frames = []
     for ldct_do_backend in ldct_frames.values():
@@ -451,7 +468,9 @@ def gera_gif_montado(fpth_base: pathlib.Path, flst_diretorios_backend: list,
 
 # -------------------------------------------------------------------------------------
 def gera_gif_montado_sem_propagar(fpth_base: pathlib.Path, flst_diretorios_backend: list,
-                                  fpth_saida: pathlib.Path, fs_nome_gif: str) -> None:
+                                  fpth_saida: pathlib.Path, fs_nome_gif: str,
+                                  ff_idade_minima: float = CI_IDADE_MINIMA_FRAME_SEGUNDOS
+                                  ) -> None:
     """
     gera <nome>_mosaico.gif. Erro é logado, nunca propagado: os GIFs por
     backend já foram gerados.
@@ -459,7 +478,7 @@ def gera_gif_montado_sem_propagar(fpth_base: pathlib.Path, flst_diretorios_backe
     lpth_gif = fpth_saida / nome_do_gif_do_backend(fs_nome_gif, CS_NOME_MOSAICO)
 
     try:
-        gera_gif_montado(fpth_base, flst_diretorios_backend, lpth_gif)
+        gera_gif_montado(fpth_base, flst_diretorios_backend, lpth_gif, ff_idade_minima)
 
     except Exception as le_erro:
         M_LOG.error(f"[{CS_NOME_MOSAICO}] {le_erro}")
@@ -469,20 +488,23 @@ def gera_gifs(fargs: argparse.Namespace) -> None:
     """
     escolhe o modo (por backend ou plano) e gera os GIFs.
 
-    :param fargs: argumentos (image, saida, fname)
+    :param fargs: argumentos (image, saida, fname e, opcional, idade_minima)
     """
+    lf_idade_minima = getattr(fargs, "idade_minima", CI_IDADE_MINIMA_FRAME_SEGUNDOS)
+
     lpth_base = pathlib.Path(fargs.image)
     lpth_saida = pathlib.Path(fargs.saida)
 
     llst_diretorios_backend = lista_diretorios_de_backend(lpth_base)
 
     if not llst_diretorios_backend:
-        gera_gif_unico(lpth_base, lpth_saida, fargs.fname)
+        gera_gif_unico(lpth_base, lpth_saida, fargs.fname, lf_idade_minima)
         return
 
-    gera_gifs_por_backend(llst_diretorios_backend, lpth_saida, fargs.fname)
+    gera_gifs_por_backend(llst_diretorios_backend, lpth_saida, fargs.fname,
+                          lf_idade_minima)
     gera_gif_montado_sem_propagar(lpth_base, llst_diretorios_backend, lpth_saida,
-                                  fargs.fname)
+                                  fargs.fname, lf_idade_minima)
 
 # -------------------------------------------------------------------------------------
 def arg_parse() -> argparse.Namespace:
@@ -501,6 +523,11 @@ def arg_parse() -> argparse.Namespace:
     lparser.add_argument("-f", "--fname", type=str, default="nowcast.gif",
                          help="nome-base do arquivo GIF (cada backend gera "
                               "<nome>_<backend>.gif)")
+    lparser.add_argument("-a", "--idade-minima", type=float,
+                         default=CI_IDADE_MINIMA_FRAME_SEGUNDOS,
+                         help="idade mínima (s) de um PNG para ser usado; mais novo que "
+                              "isso pode ainda estar sendo gravado. Use 0 quando o "
+                              "oflMain.py já terminou (padrão: %(default)s)")
 
     return lparser.parse_args()
 

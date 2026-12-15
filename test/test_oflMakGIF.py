@@ -8,6 +8,9 @@ testes unitários de oflMakGIF (decisão de gerar/regenerar GIF por backend e
 orquestração de gera_gifs), com util.utl_gifs stubado via monkeypatch para
 não depender de imagens PNG reais
 
+2026.dez  mlabru  idade mínima dos frames (--idade-minima): frames recém-
+                  gravados entram com 0 e são ignorados com o padrão
+
 2026.out  mlabru  GIF montado (backends lado a lado, carimbo)
 
 2026.out  mlabru  nomes novos das funções testadas (refatoração de legibilidade)
@@ -87,7 +90,7 @@ def test_gera_gifs_pasta_plana_gera_um_unico_gif(monkeypatch, tmp_path):
 
     llst_calls = []
     monkeypatch.setattr(ng, "gera_gif_do_diretorio",
-                        lambda fpth_in, fpth_out: llst_calls.append((fpth_in, fpth_out)))
+                        lambda fpth_in, fpth_out, **_kw: llst_calls.append((fpth_in, fpth_out)))
 
     largs = types.SimpleNamespace(image=str(lpth_image), saida=str(tmp_path / "saida"),
                                   fname="nowcast.gif")
@@ -102,7 +105,7 @@ def test_gera_gifs_pasta_plana_gera_um_unico_gif(monkeypatch, tmp_path):
 def test_gera_gifs_pasta_inexistente_nao_levanta(monkeypatch, tmp_path):
     llst_calls = []
     monkeypatch.setattr(ng, "gera_gif_do_diretorio",
-                        lambda fpth_in, fpth_out: llst_calls.append((fpth_in, fpth_out)))
+                        lambda fpth_in, fpth_out, **_kw: llst_calls.append((fpth_in, fpth_out)))
 
     largs = types.SimpleNamespace(image=str(tmp_path / "nao-existe"),
                                   saida=str(tmp_path / "saida"), fname="nowcast.gif")
@@ -123,7 +126,7 @@ def test_gera_gifs_gera_um_gif_por_backend(monkeypatch, tmp_path):
 
     llst_calls = []
     monkeypatch.setattr(ng, "gera_gif_do_diretorio",
-                        lambda fpth_in, fpth_out: llst_calls.append((fpth_in, fpth_out)))
+                        lambda fpth_in, fpth_out, **_kw: llst_calls.append((fpth_in, fpth_out)))
 
     largs = types.SimpleNamespace(image=str(lpth_base), saida=str(tmp_path / "saida"),
                                   fname="nowcast.gif")
@@ -146,7 +149,7 @@ def test_gera_gifs_falha_em_um_backend_nao_impede_os_demais(monkeypatch, tmp_pat
 
     llst_ok = []
 
-    def _falso_gera_gif_do_diretorio(fpth_in, fpth_out):
+    def _falso_gera_gif_do_diretorio(fpth_in, fpth_out, **_kw):
         if "opencv" == fpth_in.name:
             raise RuntimeError("falha simulada")
         llst_ok.append(fpth_in.name)
@@ -170,7 +173,7 @@ def test_gera_gifs_ignora_subdiretorios_sem_png(monkeypatch, tmp_path):
 
     llst_calls = []
     monkeypatch.setattr(ng, "gera_gif_do_diretorio",
-                        lambda fpth_in, fpth_out: llst_calls.append(fpth_in.name))
+                        lambda fpth_in, fpth_out, **_kw: llst_calls.append(fpth_in.name))
 
     largs = types.SimpleNamespace(image=str(lpth_base), saida=str(tmp_path / "saida"),
                                   fname="nowcast.gif")
@@ -247,7 +250,7 @@ def test_gera_gifs_persistencia_so_no_mosaico(monkeypatch, tmp_path):
 
     llst_calls = []
     monkeypatch.setattr(ng, "gera_gif_do_diretorio",
-                        lambda fpth_in, fpth_out: llst_calls.append(fpth_in.name))
+                        lambda fpth_in, fpth_out, **_kw: llst_calls.append(fpth_in.name))
 
     largs = types.SimpleNamespace(image=str(lpth_base), saida=str(tmp_path / "saida"),
                                   fname="CGU_250_now.gif")
@@ -312,7 +315,7 @@ def test_gera_gifs_por_backend_tambem_gera_o_montado(monkeypatch, tmp_path):
     for li_passo in (1, 2, 3):
         _png(lpth_base / "opencv" / f"nowcast_{li_passo:02d}.png", (0, 0, 255))
 
-    monkeypatch.setattr(ng, "gera_gif_do_diretorio", lambda fpth_in, fpth_out: None)
+    monkeypatch.setattr(ng, "gera_gif_do_diretorio", lambda fpth_in, fpth_out, **_kw: None)
 
     largs = types.SimpleNamespace(image=str(lpth_base), saida=str(tmp_path / "saida"),
                                   fname="CGU_250_now.gif")
@@ -372,5 +375,54 @@ def test_gera_gif_montado_nao_deixa_temporario(tmp_path):
                         lpth_saida / "nowcast_mosaico.gif")
 
     assert ["nowcast_mosaico.gif"] == [p.name for p in lpth_saida.iterdir()]
+
+# < idade mínima dos frames (--idade-minima) >--------------------------------------------
+
+def _frames_recem_gravados(fpth_base: pathlib.Path) -> None:
+    """
+    3 passos de um backend gravados agora (mtime = agora), como o oflMain.py
+    deixa logo antes do ofl_run.sh chamar o oflMakGIF.py.
+    """
+    for li_passo in (1, 2, 3):
+        lpth = fpth_base / "opencv" / f"CGU_250_{li_passo:02d}.png"
+        lpth.parent.mkdir(parents=True, exist_ok=True)
+        # uma cor por passo: frames iguais seriam fundidos no GIF
+        Image.new("RGB", (100, 80), (0, 0, 80 * li_passo)).save(lpth)
+
+# -------------------------------------------------------------------------------------
+def test_gera_gifs_frames_recem_gravados_ignorados_com_idade_padrao(tmp_path):
+    lpth_base = tmp_path / "base"
+    _frames_recem_gravados(lpth_base)
+
+    largs = types.SimpleNamespace(image=str(lpth_base), saida=str(tmp_path / "saida"),
+                                  fname="CGU_250_now.gif")
+    ng.gera_gifs(largs)
+
+    # padrão (3 s): os frames ainda podem estar em gravação, nenhum GIF
+    assert not (tmp_path / "saida" / "CGU_250_now_opencv.gif").exists()
+    assert not (tmp_path / "saida" / "CGU_250_now_mosaico.gif").exists()
+
+# -------------------------------------------------------------------------------------
+def test_gera_gifs_frames_recem_gravados_usados_com_idade_zero(tmp_path):
+    lpth_base = tmp_path / "base"
+    _frames_recem_gravados(lpth_base)
+
+    largs = types.SimpleNamespace(image=str(lpth_base), saida=str(tmp_path / "saida"),
+                                  fname="CGU_250_now.gif", idade_minima=0)
+    ng.gera_gifs(largs)
+
+    # -a 0 (ofl_run.sh, oflMain.py já terminou): GIF do backend e mosaico
+    for ls_gif in ("CGU_250_now_opencv.gif", "CGU_250_now_mosaico.gif"):
+        with Image.open(tmp_path / "saida" / ls_gif) as limg:
+            assert 3 == limg.n_frames
+
+# -------------------------------------------------------------------------------------
+def test_arg_parse_idade_minima(monkeypatch):
+    monkeypatch.setattr("sys.argv", ["oflMakGIF.py"])
+    assert ng.CI_IDADE_MINIMA_FRAME_SEGUNDOS == ng.arg_parse().idade_minima
+
+    monkeypatch.setattr("sys.argv", ["oflMakGIF.py", "-a", "0"])
+    assert 0 == ng.arg_parse().idade_minima
+
 
 # < the end >----------------------------------------------------------------------------

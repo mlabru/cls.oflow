@@ -41,6 +41,10 @@
 #
 # 2026.nov  mlabru  executa_optical_flow passa --limiar-dbz (OFL_LIMIAR_CHUVA_DBZ)
 #
+# 2026.dez  mlabru  executa_oflmakgif chama o oflMakGIF.py com -a 0 (idade
+#                   mínima dos frames): os frames recém-gravados não são mais
+#                   descartados (pares de 250 km sempre com "sem previsão")
+#
 # 2026.nov  mlabru  modo operacional: pares e última entrada lidos de
 #                   cappi_products (volumes observados prontos), oflMain.py
 #                   com --ultima-entrada (a previsão parte do último volume
@@ -543,7 +547,9 @@ marca_todos_os_backends_sem_previsao()
 
 # -------------------------------------------------------------------------------------
 # roda o oflMakGIF.py: um GIF <prefixo>_now_<backend>.gif por subdiretório
-# de backend em data/temp/<prefixo>/. Falha ou timeout são ignorados aqui --
+# de backend em data/temp/<prefixo>/. Idade mínima dos frames 0 (-a 0): o
+# oflMain.py já terminou, nenhum PNG está em gravação -- com o padrão de 3 s,
+# os frames recém-gravados eram descartados. Falha ou timeout são ignorados aqui --
 # preenche_gifs_ausentes cuida do que faltar.
 #
 # uso: executa_oflmakgif <prefixo>
@@ -556,7 +562,7 @@ executa_oflmakgif()
 
     PYTHONPATH="${OFL_LIB_DIR}/apps${PYTHONPATH:+:${PYTHONPATH}}" timeout "${OFL_TIMEOUT_SECS}" \
         python3 "${OFL_LIB_DIR}/apps/oflMakGIF.py" \
-        -i "${OFL_TEMP}/${ls_prefixo}" -s "${OFL_OUT}" -f "${ls_prefixo}_now.gif" \
+        -i "${OFL_TEMP}/${ls_prefixo}" -s "${OFL_OUT}" -f "${ls_prefixo}_now.gif" -a 0 \
         >> "${OFL_LOG_APP}" 2>> "${OFL_LOG_ERR}" || true
 
 } # executa_oflmakgif
