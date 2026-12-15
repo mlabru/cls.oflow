@@ -27,6 +27,11 @@
 # sempre dentro de um "||": um "wait -n" solto que falhasse, com o "set -e"
 # do ofl_run.sh, ABORTARIA a varredura inteira.
 #
+# 2026.nov  mlabru  oflMakGIF.py com --idade-minima 0 (correção do 25.u-net, agora em
+#                   cls_common.nowcast.nwc_makgif): ele só roda depois que o
+#                   oflMain.py terminou, e com a idade padrão de 3 s os PNGs do
+#                   último backend a terminar eram descartados ("sem previsão")
+#
 # 2026.nov  mlabru  processa_par retorna 1 na falha do par (o ofl_run.sh conta
 #                   as falhas, sai com 1 e não grava o heartbeat); falha da
 #                   consulta da última entrada é erro, não "nenhum CAPPI"
@@ -40,10 +45,6 @@
 #                   (OFL_LIMIAR_MOVIMENTO_DBZ)
 #
 # 2026.nov  mlabru  executa_optical_flow passa --limiar-dbz (OFL_LIMIAR_CHUVA_DBZ)
-#
-# 2026.dez  mlabru  executa_oflmakgif chama o oflMakGIF.py com -a 0 (idade
-#                   mínima dos frames): os frames recém-gravados não são mais
-#                   descartados (pares de 250 km sempre com "sem previsão")
 #
 # 2026.nov  mlabru  modo operacional: pares e última entrada lidos de
 #                   cappi_products (volumes observados prontos), oflMain.py
@@ -547,9 +548,7 @@ marca_todos_os_backends_sem_previsao()
 
 # -------------------------------------------------------------------------------------
 # roda o oflMakGIF.py: um GIF <prefixo>_now_<backend>.gif por subdiretório
-# de backend em data/temp/<prefixo>/. Idade mínima dos frames 0 (-a 0): o
-# oflMain.py já terminou, nenhum PNG está em gravação -- com o padrão de 3 s,
-# os frames recém-gravados eram descartados. Falha ou timeout são ignorados aqui --
+# de backend em data/temp/<prefixo>/. Falha ou timeout são ignorados aqui --
 # preenche_gifs_ausentes cuida do que faltar.
 #
 # uso: executa_oflmakgif <prefixo>
@@ -562,7 +561,8 @@ executa_oflmakgif()
 
     PYTHONPATH="${OFL_LIB_DIR}/apps${PYTHONPATH:+:${PYTHONPATH}}" timeout "${OFL_TIMEOUT_SECS}" \
         python3 "${OFL_LIB_DIR}/apps/oflMakGIF.py" \
-        -i "${OFL_TEMP}/${ls_prefixo}" -s "${OFL_OUT}" -f "${ls_prefixo}_now.gif" -a 0 \
+        -i "${OFL_TEMP}/${ls_prefixo}" -s "${OFL_OUT}" -f "${ls_prefixo}_now.gif" \
+        --idade-minima 0 \
         >> "${OFL_LOG_APP}" 2>> "${OFL_LOG_ERR}" || true
 
 } # executa_oflmakgif

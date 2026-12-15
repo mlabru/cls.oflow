@@ -17,8 +17,10 @@ import numpy as np
 # pytest
 import pytest
 
+# nowcast comum (pacote cls_common, repo cls.common, via CLS_PYLIB)
+import cls_common.nowcast.nwc_backend_comum as obc
+
 # model
-import work.ofl_backend_comum as obc
 import work.ofl_persistencia as op
 
 # < fixtures >---------------------------------------------------------------------------

@@ -49,9 +49,11 @@ import numpy as np
 # pytest
 import pytest
 
+# nowcast comum (pacote cls_common, repo cls.common, via CLS_PYLIB)
+import cls_common.nowcast.nwc_backend_comum as obc
+
 # model
 import oflMain as no
-import work.ofl_backend_comum as obc
 
 # < helpers >----------------------------------------------------------------------------
 
@@ -149,7 +151,7 @@ def test_arg_parse_limiar_por_env_e_por_opcao(monkeypatch, capsys):
     except SystemExit as le_saida:
         assert 2 == le_saida.code
 
-# < ofl_catalog (via oc.*) >-------------------------------------------------------------
+# < nwc_catalog (via oc.*) >-------------------------------------------------------------
 
 def test_monta_caminho_cappi_segue_convencao():
     lpth = no.oc.monta_caminho_cappi("/cappi", "CGU", 400, 123)
@@ -300,7 +302,9 @@ def test_import_forca_matplotlib_agg_mesmo_com_display():
     # com DISPLAY o matplotlib escolheria QtAgg, e o Qt aborta nos processos
     # do Pool (worker morto -> Pool trava até o timeout do shell)
     ldct_env = {lk: lv for lk, lv in os.environ.items() if "MPLBACKEND" != lk}
-    ldct_env.update({"DISPLAY": ":0", "PYTHONPATH": str(pathlib.Path(no.__file__).parent)})
+    # apps/ e o pacote comum (CLS_PYLIB, como o cls_setup_pythonpath faz em produção)
+    ldct_env.update({"DISPLAY": ":0",
+                     "PYTHONPATH": f"{pathlib.Path(no.__file__).parent}:{os.environ['CLS_PYLIB']}"})
 
     lproc = subprocess.run([sys.executable, "-c",
                             "import oflMain, matplotlib; print(matplotlib.get_backend())"],
@@ -431,8 +435,8 @@ def test_main_layout_nwc_passo_raio_e_verify(tmp_path, monkeypatch, desenhos):
     assert "nwc400v2" == ldct_v["preset"]
     assert 1.0 == ldct_v["backends"]["opencv"]["limiares"]["36"]["csi"]
     # limiar de chuva 36: 20 e 30 dBZ não são verificáveis
-    assert ["36"] == list(ldct_v["backends"]["opencv"]["limiares"])
-    assert ["36"] == list(ldct_v["persistencia"]["limiares"])
+    assert ["36", "40"] == list(ldct_v["backends"]["opencv"]["limiares"])
+    assert ["36", "40"] == list(ldct_v["persistencia"]["limiares"])
     # o painel de persistência não é verificado como backend
     assert ["opencv"] == list(ldct_v["backends"])
 
@@ -745,7 +749,7 @@ def test_main_operacional_verifica_o_historico_em_todos_os_leads(tmp_path, monke
     assert 1.0 == ldct_v["backends"]["opencv"]["limiares"]["36"]["csi"]
     assert 1.0 == ldct_v["persistencia"]["limiares"]["36"]["csi"]
     # FSS por escala
-    assert 1.0 == ldct_v["backends"]["opencv"]["limiares"]["36"]["fss"]["5"]
+    assert 1.0 == ldct_v["backends"]["opencv"]["fss"]["36"]["5"]
 
     # todos os leads
     assert ["1", "2"] == sorted(ldct_v["por_lead"])

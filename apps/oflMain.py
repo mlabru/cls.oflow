@@ -28,7 +28,7 @@ fluxo de main():
   5. com --verify, grava <saida>/verify.json: no modo por sequência, a
      previsão contra o target observado; no modo operacional (sem target),
      verificação TARDIA: as previsões das passadas anteriores guardadas no
-     histórico (--historico-previsoes, ver ofl_historico) contra o volume
+     histórico (--historico-previsoes, ver nwc_historico) contra o volume
      mais novo, que acabou de ser observado -- um lead por previsão
      guardada (+1, +2, ... até o horizonte);
   6. com --historico-previsoes (modo operacional), guarda a previsão desta
@@ -150,17 +150,17 @@ os.environ.setdefault("MPLBACKEND", "Agg")
 # numPy
 import numpy as np
 
-# model
-import work.ofl_backend_comum as obc
-import work.ofl_catalog as oc
-import work.ofl_desenho as ode
-import work.ofl_historico as ofh
-import work.ofl_verify as ov
+# nowcast comum (pacote cls_common, repo cls.common, via CLS_PYLIB)
+import cls_common.nowcast.nwc_backend_comum as obc
+import cls_common.nowcast.nwc_catalog as oc
+import cls_common.nowcast.nwc_desenho as ode
+import cls_common.nowcast.nwc_historico as ofh
+import cls_common.nowcast.nwc_verify as ov
 
 # < constants >--------------------------------------------------------------------------
 
 # backends de nowcast: nome -> módulo Python. Todo módulo listado aqui
-# expõe gera_nowcast() (ver ofl_backend_comum). A ordem é a ordem do log.
+# expõe gera_nowcast() (ver nwc_backend_comum). A ordem é a ordem do log.
 # Ao adicionar um backend, incluí-lo também em OFL_BACKENDS (ofl_cfg.sh).
 MDCT_MODULOS_BACKEND = {
     "pysteps": "work.ofl_pysteps",
@@ -275,7 +275,7 @@ def _desenha_previsao(fnp_previsao_dbz: typing.Optional[np.ndarray],
                       ft_tarefa: TarefaBackend) -> None:
     """
     grava <prefixo>_NN.png, um por passo, com o desenho comum a todos os
-    backends (ofl_desenho). None (backend não viu chuva) não desenha nada:
+    backends (nwc_desenho). None (backend não viu chuva) não desenha nada:
     o shell mostra "sem previsão" no lugar.
     """
     if fnp_previsao_dbz is None:
@@ -340,7 +340,7 @@ def arg_parse() -> argparse.Namespace:
     lê os argumentos da linha de comando.
 
     --catalog e --cappi-dir têm como padrão as variáveis de ambiente
-    OFL_CATALOG_DB e OFL_CAPPI_DIR (ver ofl_catalog).
+    OFL_CATALOG_DB e OFL_CAPPI_DIR (ver nwc_catalog).
 
     :returns: argumentos lidos
     """
@@ -353,9 +353,9 @@ def arg_parse() -> argparse.Namespace:
                          help="código do site de radar (ex: CGU)")
     lparser.add_argument("-a", "--alcance", type=int, required=True,
                          help="alcance em km (ex: 400)")
-    lparser.add_argument("--catalog", type=str, default=oc.caminho_catalogo_padrao(),
+    lparser.add_argument("--catalog", type=str, default=oc.caminho_catalogo_padrao("OFL"),
                          help="caminho do catálogo SQLite")
-    lparser.add_argument("--cappi-dir", type=str, default=oc.diretorio_cappi_padrao(),
+    lparser.add_argument("--cappi-dir", type=str, default=oc.diretorio_cappi_padrao("OFL"),
                          help="diretório dos CAPPI (.npy)")
     lparser.add_argument("-p", "--prefix", type=str, default="nowcast",
                          help="prefixo dos frames (<prefix>_NN.png) e da previsão "
@@ -820,7 +820,7 @@ def _calcula_lead(fdct_referencia: dict, fi_observado: int) -> typing.Optional[i
 
     li_diferenca = abs(fi_observado - (li_referencia + li_passo * li_passo_minutos * 60))
 
-    if li_diferenca > oc.CI_TOLERANCIA_PASSO_SEGUNDOS:
+    if li_diferenca > ofh.CI_TOLERANCIA_LEAD_SEGUNDOS:
         M_LOG.info(f"[=] verificação: volume {fi_observado} não coincide com nenhum passo "
                    f"da previsão {li_referencia} (diferença de {li_diferenca} s).")
         return None
@@ -955,7 +955,7 @@ def guarda_no_historico(fargs: argparse.Namespace, fdct_referencia: dict,
 
         li_removidas = ofh.remove_previsoes_vencidas(lpth_historico,
                                                      int(fdct_referencia["referencia"]),
-                                                     oc.CI_TOLERANCIA_PASSO_SEGUNDOS)
+                                                     ofh.CI_TOLERANCIA_LEAD_SEGUNDOS)
     except OSError as le_erro:
         M_LOG.warning(f"[!] histórico {lpth_historico}: {le_erro}")
         return

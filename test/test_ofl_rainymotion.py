@@ -24,8 +24,10 @@ pytest.importorskip("rainymotion")
 # numPy
 import numpy as np
 
+# nowcast comum (pacote cls_common, repo cls.common, via CLS_PYLIB)
+import cls_common.nowcast.nwc_backend_comum as obc
+
 # model
-import work.ofl_backend_comum as obc
 import work.ofl_rainymotion as nc
 
 # < gera_nowcast >-----------------------------------------------------------------------

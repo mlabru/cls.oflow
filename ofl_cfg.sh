@@ -14,6 +14,9 @@
 # OFL_AGE_MAX_SECS, OFL_TIMEOUT_SECS e OFL_VERIFY são usados pelo ambiente
 # de teste (cls.test/tst_setup.sh). Não renomear.
 #
+# 2026.nov  mlabru  CLS_MAPA_CACHE exportada (= OFL_MAPA_CACHE): o cache do mapa é
+#                   lido por cls_common.nowcast.nwc_mapa, comum com o 25.u-net
+#
 # 2026.nov  mlabru  sobreposições locais só pelo cls.env (saiu o ofl_env.sh)
 #
 # 2026.nov  mlabru  heartbeat OFL_RUN_OK_FILE e o limite OFL_CHECK_MAX_AGE_MIN
@@ -125,8 +128,10 @@ OFL_STATE="${OFL_BASE}/state"
 OFL_TEMP="${OFL_BASE}/temp"
 
 # [env] cache das feições do mapa. Exportado porque quem o lê são os
-# processos Python (apps/work/ofl_mapa.py).
+# processos Python: cls_common.nowcast.nwc_mapa lê CLS_MAPA_CACHE, que vem daqui
+# (o mesmo código serve o 25.u-net, com UNT_MAPA_CACHE)
 export OFL_MAPA_CACHE="${OFL_MAPA_CACHE:-${OFL_BASE}/cache/mapa}"
+export CLS_MAPA_CACHE="${OFL_MAPA_CACHE}"
 
 # < entrada: catálogo e CAPPIs do 27.nowcast >-----------------------------------------
 

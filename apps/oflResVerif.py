@@ -35,6 +35,8 @@ $ python oflResVerif.py data/output/STI_250_verify.jsonl [outro.jsonl ...]
                         [--lead 1] [--amostras 1000] [--confianca 0.95]
                         [--semente 0] [--json resumo.json]
 
+2026.nov  mlabru  FSS lido do topo das métricas (cls_common.nowcast.nwc_verify) ou,
+                  nos verify.json anteriores, de limiares.<limiar>.fss
 2026.nov  mlabru  initial version (Linux/Python)
 """
 # < imports >----------------------------------------------------------------------------
@@ -378,21 +380,45 @@ def media_ponderada_pelo_eco(flst_casos: list, fs_avaliado: str,
     return _razao_ou_none(lf_soma, li_pixels)
 
 # -------------------------------------------------------------------------------------
+def _fss_por_escala(fdct_metricas: dict, fs_limiar: str) -> typing.Optional[dict]:
+    """
+    FSS de um limiar, por escala, nas métricas de um avaliado: no topo ("fss", formato
+    de cls_common.nowcast.nwc_verify desde 2026.nov) ou, nos verify.json anteriores, em
+    limiares.<limiar>.fss.
+
+    :returns: escala -> FSS, ou None se o limiar não foi avaliado
+    """
+    ldct_topo = fdct_metricas.get("fss", {}).get(fs_limiar)
+
+    if ldct_topo is not None:
+        return ldct_topo
+
+    ldct_limiar = fdct_metricas.get("limiares", {}).get(fs_limiar)
+
+    if ldct_limiar is None:
+        return None
+
+    return ldct_limiar.get("fss", {})
+
+# -------------------------------------------------------------------------------------
 def fss_medio(flst_casos: list, fs_avaliado: str, fs_limiar: str) -> dict:
     """
-    FSS médio dos casos, por escala (os None de cada caso ficam de fora).
+    FSS médio dos casos, por escala (os None de cada caso ficam de fora). Lê os dois
+    formatos do verify.json (_fss_por_escala). As escalas (1/5/11/21 km) são as mesmas
+    antes e depois de 2026.nov; só a fração na borda da cobertura passou a ser
+    mascarada, então casos antigos e novos diferem pouco, e só perto da borda.
 
     :returns: escala (km, texto) -> média, ou None se nenhum caso definido
     """
     ldct_valores = {}
 
     for lt_caso in flst_casos:
-        ldct_limiar = lt_caso.avaliados.get(fs_avaliado, {}).get("limiares", {}).get(fs_limiar)
+        ldct_fss = _fss_por_escala(lt_caso.avaliados.get(fs_avaliado, {}), fs_limiar)
 
-        if ldct_limiar is None:
+        if ldct_fss is None:
             continue
 
-        for ls_escala, lf_fss in ldct_limiar.get("fss", {}).items():
+        for ls_escala, lf_fss in ldct_fss.items():
             ldct_valores.setdefault(ls_escala, [])
 
             if lf_fss is not None:

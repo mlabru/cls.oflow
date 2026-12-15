@@ -253,4 +253,19 @@ def test_arg_parse_recusa_valores_invalidos(tmp_path, monkeypatch, flst_args):
     with pytest.raises(SystemExit):
         orv.arg_parse()
 
+# -------------------------------------------------------------------------------------
+def test_fss_medio_le_o_formato_novo_e_o_antigo():
+    # novo (cls_common.nowcast.nwc_verify): "fss" no topo; antigo: limiares.<lim>.fss.
+    # Um histórico que atravessa 2026.nov tem os dois, e a média junta ambos
+    ldct_novo = {"fss": {"36": {"5": 0.8}}, "limiares": {"36": {}}}
+    ldct_antigo = {"limiares": {"36": {"fss": {"5": 0.4}}}}
+
+    assert {"5": 0.8} == orv._fss_por_escala(ldct_novo, "36")
+    assert {"5": 0.4} == orv._fss_por_escala(ldct_antigo, "36")
+    assert orv._fss_por_escala(ldct_antigo, "30") is None
+
+    llst_casos = [orv.Caso(None, None, None, {"opencv": ldct}) for ldct in
+                  (ldct_novo, ldct_antigo)]
+    assert {"5": pytest.approx(0.6)} == orv.fss_medio(llst_casos, "opencv", "36")
+
 # < the end >----------------------------------------------------------------------------
