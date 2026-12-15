@@ -14,6 +14,18 @@ backend de nowcast que usa a biblioteca pySteps:
 
 o contrato (gera_nowcast) e as peças comuns estão em nwc_backend_comum.
 
+API do pySteps: a 2.x troca o par (array numpy, dicionário de metadados) por um
+xarray.Dataset. Este módulo continua trabalhando com numpy; a passagem para o
+Dataset e de volta fica concentrada na seção < pySteps 2.x > (o Lucas-Kanade e as
+conversões pelo Dataset, a extrapolação pela função semi-lagrangiana, que ainda
+recebe numpy).
+
+2026.dez  mlabru  API 2.x do pySteps (xarray.Dataset): as funções numpy da 1.x
+                  (to_rainrate, dB_transform, to_reflectivity, lucaskanade,
+                  nowcasts "extrapolation") falhavam com "copy() got an unexpected
+                  keyword argument 'deep'" e todo *_pysteps.gif saía com o aviso.
+                  Adaptadores em < pySteps 2.x >; mesmos cálculos de antes.
+
 2026.nov  mlabru  limiar de movimento (ff_limiar_movimento_dbz, ver
                   obc.aplica_limiares): o movimento é estimado sobre o campo
                   >= limiar de movimento; só o campo >= limiar de chuva é
@@ -49,8 +61,9 @@ import typing
 # numPy
 import numpy as np
 
-# pySteps
+# pySteps (API 2.x: xarray.Dataset)
 import pysteps as ps
+import xarray as xr
 
 # peças comuns aos três backends (pacote cls_common, repo cls.common, via CLS_PYLIB)
 import cls_common.nowcast.nwc_backend_comum as obc
@@ -73,7 +86,105 @@ CF_VALOR_ZERO_DB = -15.0
 M_LOG = logging.getLogger(__name__)
 M_LOG.setLevel(logging.INFO)
 
+# < pySteps 2.x >-----------------------------------------------------------------------
+
+def monta_dataset(fnp_campo: np.ndarray, fdct_metadados: dict,
+                  fs_unidade: typing.Optional[str]=None) -> xr.Dataset:
+    """
+    envolve um campo numpy (2D ou sequência 3D) num xarray.Dataset do pySteps 2.x.
+
+    :param fnp_campo: campo (H, W) ou sequência (T, H, W); é copiado (o pySteps
+                      altera o Dataset)
+    :param fdct_metadados: metadados no formato da 1.x (monta_metadados): "unit",
+                           "transform", "threshold", "zerovalue", "zr_a", "zr_b"
+    :param fs_unidade: unidade do campo (None = fdct_metadados["unit"])
+
+    :returns: Dataset com a variável do pySteps para a unidade (reflectivity,
+              precip_intensity) e os metadados como atributos dela
+    """
+    ls_unidade = fs_unidade or fdct_metadados["unit"]
+    ls_variavel, ldct_atributos = ps.xarray_helpers.cf_parameters_from_unit(ls_unidade)
+
+    for ls_chave in ("transform", "threshold", "zerovalue", "zr_a", "zr_b", "accutime"):
+        # "transform" None = sem transformação: o pySteps 2.x testa só a presença
+        if fdct_metadados.get(ls_chave) is not None:
+            ldct_atributos[ls_chave] = fdct_metadados[ls_chave]
+
+    lt_dimensoes = ("time", "y", "x")[-fnp_campo.ndim:]
+
+    return xr.Dataset({ls_variavel: (lt_dimensoes, np.array(fnp_campo, dtype=np.float64),
+                                     ldct_atributos)},
+                      attrs={"precip_var": ls_variavel})
+
 # -------------------------------------------------------------------------------------
+def desmonta_dataset(fds_campo: xr.Dataset) -> typing.Tuple[np.ndarray, dict]:
+    """
+    o inverso de monta_dataset: (campo numpy, metadados no formato da 1.x).
+    """
+    ls_variavel = fds_campo.attrs["precip_var"]
+
+    ldct_metadados = dict(fds_campo[ls_variavel].attrs)
+    ldct_metadados["unit"] = ldct_metadados.pop("units")
+    ldct_metadados.setdefault("transform", None)
+
+    return fds_campo[ls_variavel].values, ldct_metadados
+
+# -------------------------------------------------------------------------------------
+def converte_para_mm_h(fnp_dbz: np.ndarray,
+                       fdct_metadados: dict) -> typing.Tuple[np.ndarray, dict]:
+    """
+    dBZ -> mm/h (pySteps to_rainrate, Z-R dos metadados).
+
+    :returns: (campo em mm/h, metadados em mm/h)
+    """
+    return desmonta_dataset(ps.utils.conversion.to_rainrate(monta_dataset(fnp_dbz,
+                                                                          fdct_metadados)))
+
+# -------------------------------------------------------------------------------------
+def converte_para_dbz(fnp_mm_h: np.ndarray,
+                      fdct_metadados_mm_h: dict) -> typing.Tuple[np.ndarray, dict]:
+    """
+    mm/h -> dBZ (pySteps to_reflectivity, Z-R dos metadados).
+
+    :returns: (campo em dBZ, metadados em dBZ)
+    """
+    return desmonta_dataset(ps.utils.conversion.to_reflectivity(
+        monta_dataset(fnp_mm_h, fdct_metadados_mm_h, "mm/h")))
+
+# -------------------------------------------------------------------------------------
+def estima_vetores_lucas_kanade(fnp_sequencia_db: np.ndarray) -> np.ndarray:
+    """
+    optical flow de Lucas-Kanade do pySteps (junta os vetores de todos os pares).
+
+    :param fnp_sequencia_db: (T, H, W) em dB, do mais antigo para o mais novo
+
+    :returns: (2, H, W): u, v em pixels por intervalo entre entradas
+    """
+    lds_movimento = ps.motion.get_method("lucaskanade")(
+        monta_dataset(fnp_sequencia_db, {"transform": "dB"}, "mm/h"))
+
+    return np.stack([lds_movimento["velocity_x"].values, lds_movimento["velocity_y"].values])
+
+# -------------------------------------------------------------------------------------
+def extrapola(fnp_campo: np.ndarray, fnp_vetores: np.ndarray, fi_num_passos: int) -> np.ndarray:
+    """
+    extrapolação semi-lagrangiana do pySteps: a mesma que o nowcast "extrapolation"
+    (1.x e 2.x) faz por baixo, inclusive allow_nonfinite_values quando o campo tem
+    NaN/inf -- só sem o Dataset de entrada e de saída.
+
+    :param fnp_campo: (H, W), o último frame observado
+    :param fnp_vetores: (2, H, W), em pixels por passo
+    :param fi_num_passos: número de passos a prever
+
+    :returns: (passos, H, W)
+    """
+    lf_semi_lagrangiana = ps.extrapolation.get_method("semilagrangian")
+
+    return lf_semi_lagrangiana(fnp_campo, fnp_vetores, fi_num_passos,
+                               allow_nonfinite_values=bool(np.any(~np.isfinite(fnp_campo))))
+
+# < passos do nowcast >-----------------------------------------------------------------
+
 def transforma_chuva_em_db(fnp_chuva_mm_h: np.ndarray, fdct_metadados_mm_h: dict) -> np.ndarray:
     """
     chuva (mm/h) em dB, só para estimar o movimento: 10*log10(R), com
@@ -84,10 +195,11 @@ def transforma_chuva_em_db(fnp_chuva_mm_h: np.ndarray, fdct_metadados_mm_h: dict
 
     :returns: sequência em dB (o original não é alterado)
     """
-    lnp_chuva_db, _ = ps.utils.transformation.dB_transform(fnp_chuva_mm_h, fdct_metadados_mm_h,
-                                                           threshold=CF_CHUVA_MINIMA_DB_MM_H,
-                                                           zerovalue=CF_VALOR_ZERO_DB)
-    return lnp_chuva_db
+    lds_chuva_db = ps.utils.transformation.dB_transform(
+        monta_dataset(fnp_chuva_mm_h, fdct_metadados_mm_h, "mm/h"),
+        threshold=CF_CHUVA_MINIMA_DB_MM_H, zerovalue=CF_VALOR_ZERO_DB)
+
+    return desmonta_dataset(lds_chuva_db)[0]
 
 # -------------------------------------------------------------------------------------
 def converte_campo_de_movimento(ft_campos: obc.CamposComLimiar, fnp_chuva_mm_h: np.ndarray,
@@ -105,8 +217,7 @@ def converte_campo_de_movimento(ft_campos: obc.CamposComLimiar, fnp_chuva_mm_h: 
     if ft_campos.movimento_dbz is ft_campos.chuva_dbz:
         return fnp_chuva_mm_h
 
-    lnp_movimento_mm_h, _ = ps.utils.conversion.to_rainrate(ft_campos.movimento_dbz,
-                                                            fdct_metadados)
+    lnp_movimento_mm_h, _ = converte_para_mm_h(ft_campos.movimento_dbz, fdct_metadados)
 
     return obc.substitui_invalidos_por_zero(lnp_movimento_mm_h)
 
@@ -156,8 +267,8 @@ def gera_nowcast(fnp_refletividade_dbz: np.ndarray, ft_radar: obc.GeometriaRadar
 
     # 2. dBZ -> mm/h pelo pySteps (devolve também os metadados em mm/h,
     #    necessários para a conversão de volta)
-    lnp_chuva_mm_h, ldct_metadados_mm_h = ps.utils.conversion.to_rainrate(lt_campos.chuva_dbz,
-                                                                          ldct_metadados)
+    lnp_chuva_mm_h, ldct_metadados_mm_h = converte_para_mm_h(lt_campos.chuva_dbz,
+                                                             ldct_metadados)
     lnp_chuva_mm_h = obc.substitui_invalidos_por_zero(lnp_chuva_mm_h)
 
     if not obc.existe_chuva(lnp_chuva_mm_h):
@@ -170,8 +281,7 @@ def gera_nowcast(fnp_refletividade_dbz: np.ndarray, ft_radar: obc.GeometriaRadar
                                                                       ldct_metadados),
                                           ldct_metadados_mm_h)
 
-    lf_lucas_kanade = ps.motion.get_method("lucaskanade")
-    lnp_vetores_movimento = lf_lucas_kanade(lnp_chuva_db)
+    lnp_vetores_movimento = estima_vetores_lucas_kanade(lnp_chuva_db)
 
     # o Lucas-Kanade junta os vetores de todos os pares: pixels por
     # intervalo médio -> pixels por passo nominal
@@ -181,14 +291,11 @@ def gera_nowcast(fnp_refletividade_dbz: np.ndarray, ft_radar: obc.GeometriaRadar
     M_LOG.info("[✓] Campo de movimento (UV) estimado.")
 
     # 4. extrapolação a partir do último frame observado
-    lf_extrapolacao = ps.nowcasts.get_method("extrapolation")
-    lnp_previsao_mm_h = lf_extrapolacao(lnp_chuva_mm_h[-1], lnp_vetores_movimento,
-                                        fi_num_passos)
+    lnp_previsao_mm_h = extrapola(lnp_chuva_mm_h[-1], lnp_vetores_movimento, fi_num_passos)
     M_LOG.info(f"[✓] Nowcast concluído ({fi_num_passos} passos).")
 
     # 5. volta para dBZ
-    lnp_previsao_dbz, _ = ps.utils.conversion.to_reflectivity(lnp_previsao_mm_h,
-                                                              ldct_metadados_mm_h)
+    lnp_previsao_dbz, _ = converte_para_dbz(lnp_previsao_mm_h, ldct_metadados_mm_h)
 
     return obc.ResultadoNowcast(lnp_previsao_dbz, lnp_previsao_mm_h, ldct_metadados)
 

@@ -95,17 +95,13 @@ def test_gera_nowcast_divide_o_movimento_pelo_intervalo_medio(ft_radar, monkeypa
     # LK falso: 3 px/intervalo; intervalos de 1, 1,5 e 1,5 passo (média 4/3)
     ldct_visto = {}
 
-    def _metodo(fs_nome):
-        if "lucaskanade" == fs_nome:
-            return lambda fnp: np.full((2,) + fnp.shape[1:], 3.0)
-        return None
-
     def _extrapola(fnp_campo, fnp_v, fi_passos):
         ldct_visto["v"] = fnp_v
         return np.stack([fnp_campo] * fi_passos)
 
-    monkeypatch.setattr(nc.ps.motion, "get_method", _metodo)
-    monkeypatch.setattr(nc.ps.nowcasts, "get_method", lambda fs_nome: _extrapola)
+    monkeypatch.setattr(nc, "estima_vetores_lucas_kanade",
+                        lambda fnp: np.full((2,) + fnp.shape[1:], 3.0))
+    monkeypatch.setattr(nc, "extrapola", _extrapola)
 
     lnp_refl = np.full((4, 10, 10), 45.0)
     nc.gera_nowcast(lnp_refl, ft_radar, fi_num_passos=2, ft_intervalos_relativos=(1.0, 1.5, 1.5))
@@ -124,18 +120,16 @@ def _eco_fraco_com_nucleo() -> np.ndarray:
 def test_lucas_kanade_ve_o_campo_amplo_e_so_a_chuva_e_extrapolada(ft_radar, monkeypatch):
     ldct_visto = {}
 
-    def _metodo(fs_nome):
-        def _lk(fnp_db):
-            ldct_visto["lk"] = fnp_db
-            return np.zeros((2,) + fnp_db.shape[1:])
-        return _lk
+    def _lk(fnp_db):
+        ldct_visto["lk"] = fnp_db
+        return np.zeros((2,) + fnp_db.shape[1:])
 
     def _extrapola(fnp_campo, fnp_v, fi_passos):
         ldct_visto["campo"] = fnp_campo
         return np.stack([fnp_campo] * fi_passos)
 
-    monkeypatch.setattr(nc.ps.motion, "get_method", _metodo)
-    monkeypatch.setattr(nc.ps.nowcasts, "get_method", lambda fs_nome: _extrapola)
+    monkeypatch.setattr(nc, "estima_vetores_lucas_kanade", _lk)
+    monkeypatch.setattr(nc, "extrapola", _extrapola)
 
     nc.gera_nowcast(_eco_fraco_com_nucleo(), ft_radar, fi_num_passos=2,
                     ff_limiar_dbz=36.0, ff_limiar_movimento_dbz=20.0)
