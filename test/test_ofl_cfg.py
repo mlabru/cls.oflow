@@ -8,6 +8,10 @@ testes de ofl_cfg.sh: defaults de produção, sobreposição por env var e trava
 do ambiente de teste (CLS_ENV=test exige tudo dentro de CLS_TST_ROOT),
 mesmo padrão de 21.mrad/test/test_rsm_cfg.py
 
+2026.dez  mlabru  _source remove as CLS_* da instalação (exceto CLST_CLS_DA_SUITE):
+                  com o cls.env exportado no shell, CLS_DBASE_FILE vazava para
+                  OFL_CATALOG_DB e os testes de padrões falhavam
+
 2026.out  mlabru  initial version (Linux/Python)
 """
 # < imports >----------------------------------------------------------------------------
@@ -34,15 +38,23 @@ CLST_VARS = ("OFL_LIB_DIR", "OFL_PATH", "OFL_CATALOG_DB", "OFL_CAPPI_DIR",
              "OFL_LIMIAR_MOVIMENTO_DBZ", "OFL_OPENCV_PARES_FLUXO",
              "OFL_OPENCV_TEXTURA_MINIMA")
 
+# CLS_* que a suíte controla (conftest.py); as outras são removidas em _source
+CLST_CLS_DA_SUITE = ("CLS_LIB", "CLS_PYLIB", "CLS_ENV_FILE")
+
 # < helpers >----------------------------------------------------------------------------
 
 def _source(fdct_env: dict) -> tuple:
     """
-    faz source de ofl_cfg.sh num ambiente limpo (sem OFL_*/MET_*) mais
-    fdct_env e retorna (rc, {var: valor}, stderr).
+    faz source de ofl_cfg.sh num ambiente limpo (sem OFL_*/MET_* e sem as CLS_* da
+    instalação) mais fdct_env e retorna (rc, {var: valor}, stderr).
+
+    das CLS_* só ficam as que o conftest controla (CLST_CLS_DA_SUITE): as demais
+    vêm do cls.env de quem roda a suíte (CLS_DBASE_FILE, CLS_CAPPI_DIR, CLS_ENV...)
+    e mudariam os padrões testados.
     """
     ldct_env = {lk: lv for lk, lv in os.environ.items()
-                if not lk.startswith(("OFL_", "MET_"))}
+                if not lk.startswith(("OFL_", "MET_"))
+                and (not lk.startswith("CLS_") or lk in CLST_CLS_DA_SUITE)}
     ldct_env.update(fdct_env)
 
     ls_echo = "; ".join(f'echo "{lv}=${{{lv}}}"' for lv in CLST_VARS)
